@@ -7,13 +7,19 @@
 # competitions. Everything is stored in per-game CSV files in projects/data:
 #
 #   offside-competitions.csv   id, name, season, owner, the owner's name as
-#                              shown to players, a contact note ("-" if none)
+#                              shown to players, a contact note ("-" if none),
+#                              the length of a half in minutes
+#   offside-live.csv           games being recorded live (see LIVE GAMES)
+#   offside-livegoals.csv      their goals so far
 #   offside-teams.csv          id, competition id, name
 #   offside-players.csv        id, team id, name, position, shirt number,
 #                              gender ("Female", "Male" or "-"), "Hidden"
 #                              if the name is withheld from the public, or "-"
 #   offside-goals.csv          id, competition id, fixture id, team id,
-#                              player id (one row per goal with a known scorer)
+#                              player id (0 = unknown), the match minute and
+#                              minutes of added time it was scored in (40
+#                              and 4 for "40+4'"; "-" if not timed). One row
+#                              per goal with a known scorer or a time
 #   offside-fixtures.csv       id, competition id, date (yyyymmdd), home id,
 #                              away id, home goals, away goals, kick-off
 #                              (hhmm) -- the goals are "-" until the result
@@ -186,7 +192,11 @@ integer gender_n
 
 # GOAL SCORERS: offside-goals.csv HOLDS ONE ROW PER GOAL WHOSE SCORER IS
 # KNOWN (id, competition, fixture, team, player). A RESULT'S OTHER GOALS ARE
-# SIMPLY UNKNOWN, SO NOTHING HAS TO BE ENTERED. THE SCORERS FORM SENDS EACH
+# SIMPLY UNKNOWN, SO NOTHING HAS TO BE ENTERED. A GAME RECORDED LIVE ALSO
+# KEEPS WHEN EACH GOAL WENT IN, SO ITS UNKNOWN SCORERS GET A ROW TOO, WITH
+# PLAYER 0; GOALS ENTERED AFTERWARDS HAVE "-" FOR THE TIME. THE TIME IS KEPT
+# AS IT WAS CALLED ON THE DAY (MINUTE + ADDED TIME), SO CHANGING THE HALF
+# LENGTH LATER DOESN'T REWRITE IT. THE SCORERS FORM SENDS EACH
 # SIDE'S PICKS AS A COMMA-SEPARATED LIST OF PLAYER IDS (0 = UNKNOWN), PUT
 # TOGETHER BY THE PAGE WHEN IT'S SUBMITTED.
 parameter home_scorers   home_scorers_data
@@ -197,6 +207,12 @@ constant MAX_GOALS       2000
 integer_array gl_fixture MAX_GOALS
 integer_array gl_team    MAX_GOALS
 integer_array gl_player  MAX_GOALS
+# gl_minute IS 0 FOR A GOAL WITH NO TIME
+integer_array gl_minute  MAX_GOALS
+integer_array gl_added   MAX_GOALS
+string row_gminute
+string row_gadded
+integer sc_slot
 integer goal_count       0
 constant MAX_PLAYERS     600
 integer_array pl_id      MAX_PLAYERS
@@ -222,6 +238,65 @@ integer sc_old_h
 integer sc_old_a
 string sc_text
 string player_label
+
+# LIVE GAMES: AN ORGANISER AT THE GROUND STARTS A FIXTURE AND THE PAGE RUNS
+# A MATCH CLOCK WHILE THEY TAP IN EACH GOAL AS IT'S SCORED. WHILE A GAME IS
+# ON, ITS STATE LIVES IN TWO FILES OF ITS OWN, SO A HALF-FINISHED GAME NEVER
+# SHOWS IN THE TABLE AS A RESULT:
+#   offside-live.csv        fixture id, competition id, phase (1 = first
+#                           half, 2 = half time, 3 = second half), when that
+#                           phase began (unixtime)
+#   offside-livegoals.csv   id, competition id, fixture id, team id, player
+#                           id (0 = unknown), half (1 or 2), minute of that
+#                           half
+# THE SCORE IS JUST THE COUNT OF EACH TEAM'S ROWS, SO UNDOING A GOAL IS
+# DELETING THE LAST ROW. FULL TIME WRITES THE SCORE TO THE FIXTURE AND THE
+# KNOWN SCORERS TO offside-goals.csv AND CLEARS BOTH. THE CLOCK ITSELF IS
+# THE BROWSER'S: THE PAGE IS GIVEN WHEN THE PHASE BEGAN AND THE SERVER'S
+# TIME NOW, SO A RELOAD, OR A SECOND PHONE, SHOWS THE SAME TIME.
+constant PHASE_FIRST     1
+constant PHASE_BREAK     2
+constant PHASE_SECOND    3
+constant MAX_LIVE        30
+constant MAX_LIVE_GOALS  60
+# A COMPETITION'S HALF LENGTH IN MINUTES IS COLUMN 7 OF ITS ROW; OLDER ROWS
+# WITHOUT ONE (INCLUDING EVERY COMPETITION MADE BEFORE LIVE GAMES) PLAY
+# DEFAULT_HALF
+constant DEFAULT_HALF    20
+parameter half_length    half_length_p   0 90
+integer half_length_p    0
+parameter scorer         live_scorer_p   0 2000000000
+integer live_scorer_p    0
+integer current_half     DEFAULT_HALF
+string row_half
+integer half_len
+integer live_count
+integer_array lv_fixture MAX_LIVE
+integer_array lv_phase   MAX_LIVE
+integer_array lv_start   MAX_LIVE
+integer_array lv_h       MAX_LIVE
+integer_array lv_a       MAX_LIVE
+integer live_on
+integer live_phase
+integer live_start
+integer live_h
+integer live_a
+integer live_at
+integer live_side
+integer live_minute
+integer live_half
+integer live_mark
+integer live_goal_count
+integer_array lgl_team   MAX_LIVE_GOALS
+integer_array lgl_player MAX_LIVE_GOALS
+integer_array lgl_half   MAX_LIVE_GOALS
+integer_array lgl_minute MAX_LIVE_GOALS
+string minute_label
+integer ml_base
+integer ml_extra
+# A COMMAND THAT IS SAFE TO RUN AGAIN (THE LIVE PAGE) ASKS +after TO LEAVE
+# IT IN THE ADDRESS BAR, SO RELOADING THE PAGE AT THE GROUND KEEPS IT
+string keep_command
 
 # A FIXTURE'S DATE IS CHOSEN FROM THREE DROP-DOWNS RATHER THAN TYPED, SO
 # cgijacl RANGE-CHECKS EACH PART AS AN INTEGER AND THE PROGRAM NEVER HAS TO
@@ -608,6 +683,7 @@ set found = false
 setstring current_comp_owner "-"
 setstring current_owner_name "-"
 setstring current_contact "-"
+set current_half = DEFAULT_HALF
 iterate competitions
    if current_comp = 0
       set current_comp = field[0]
@@ -624,6 +700,9 @@ iterate competitions
       endif
       if field_count > 5
          setstring current_contact field[5]
+      endif
+      if field_count > 6
+         set current_half = field[6]
       endif
    endif
 enditerate
@@ -791,6 +870,9 @@ write "if (c) c.innerHTML = document.getElementById('compnow').innerHTML;</scrip
 write "<script>(function() { var q = new URLSearchParams(location.search), k = new URLSearchParams(); "
 write "['user_id', 'device', 'invite'].forEach(function(n) { if (q.has(n)) k.set(n, q.get(n)); }); "
 write "k.set('mode', '" WEBAPP_mode "'); "
+ifstring keep_command != ""
+   write "k.set('command', '" keep_command "'); "
+endif
 write "var u = location.pathname + '?' + k.toString(); "
 write "if (u != location.pathname + location.search) history.replaceState(null, '', u); })();</script>"
 
@@ -850,6 +932,9 @@ setstring player_name_error   ""
 setstring position_data       ""
 setstring gender_data         ""
 set hide_name_p = 0
+set half_length_p = 0
+set live_scorer_p = 0
+setstring keep_command        ""
 setstring home_scorers_data   ""
 setstring away_scorers_data   ""
 setstring shirt_data          ""
@@ -1056,6 +1141,9 @@ if current_comp != 0
       execute "+contact_form"
    endif
    write "</div>"
+   if can_edit = true
+      execute "+half_form"
+   endif
 endif
 
 if google_signed_in = false
@@ -1122,7 +1210,8 @@ if errors != 0
    return
 endif
 execute "+next_comp_id"
-append competitions new_id comp_name_data season_data google_sub owner_name_data score_none
+set half_len = DEFAULT_HALF
+append competitions new_id comp_name_data season_data google_sub owner_name_data score_none half_len
 
 # THE CREATOR WILL WANT TO SET IT UP NEXT, SO GO ON TO ITS TEAMS
 set setup_comp = new_id
@@ -1137,6 +1226,7 @@ setstring current_comp_owner google_sub
 set comp_defaulted = false
 setstring current_owner_name owner_name_data
 setstring current_contact "-"
+set current_half = DEFAULT_HALF
 set can_edit = true
 set can_manage = true
 }
@@ -1259,6 +1349,49 @@ hidden
 write "</form>"
 }
 
+# HOW LONG A HALF LASTS IN EVERY GAME OF THE COMPETITION. THE LIVE MATCH
+# CLOCK USES IT TO SAY WHEN EACH HALF IS UP.
+{+half_form
+write "<div class=~addway~><h4>Match length</h4>"
+write "<form class=~contactform~>"
+write "<div class=~row~><div class=~label~>Each half lasts:</div><div class=~input~>"
+execute "+number_select<half_length<5<60<current_half"
+write "minutes<div class=~hint~>The match clock on a live game flags when a half is up.</div></div></div>"
+execute "+submit_row<Save"
+write "<input type=~hidden~ name=~command~ value=~save half length~/>"
+hidden
+write "</form></div>"
+}
+
+grammar save half length     >save_half_length
+
+{+save_half_length
+if current_comp = 0
+   execute "+no_competition"
+   return
+endif
+if can_edit = false
+   execute "+deny"
+   return
+endif
+# cgijacl LEAVES THE VARIABLE ALONE WHEN THE VALUE ISN'T SENT, SO 0 = MISSING
+if half_length_p < 1
+   write "<p class=~notice~>Choose how many minutes a half lasts.</p>"
+   return
+endif
+set half_len = half_length_p
+setstring row_owner_name current_owner_name
+setstring row_contact current_contact
+set edit_id = current_comp
+execute "+rewrite_comp_people<edit_id"
+set current_half = half_len
+write "<p class=~notice~>Each half now lasts " half_len " minutes.</p>"
+set target_comp = current_comp
+setstring log_what "set the length of a half to " half_len " minutes"
+set dr_t = 0
+execute "+log_change<dr_t"
+}
+
 grammar save contact     >save_contact
 
 {+save_contact
@@ -1283,6 +1416,7 @@ if can_manage = true
    endif
 endif
 set edit_id = current_comp
+set half_len = current_half
 execute "+rewrite_comp_people<edit_id"
 setstring current_contact row_contact
 setstring current_owner_name row_owner_name
@@ -1293,16 +1427,21 @@ set dr_t = 0
 execute "+log_change<dr_t"
 }
 
-# REWRITES COMPETITION arg[0]'S OWNER NAME AND CONTACT FROM row_owner_name
-# AND row_contact
+# REWRITES COMPETITION arg[0]'S OWNER NAME, CONTACT AND HALF LENGTH FROM
+# row_owner_name, row_contact AND half_len
 {+rewrite_comp_people
 update competitions
    setstring row_owner "-"
    if field_count > 3
       setstring row_owner field[3]
    endif
+   # DEFAULT_HALF
+   setstring row_half "20"
+   if field_count > 6
+      setstring row_half field[6]
+   endif
    if field[0] = arg[0]
-      insert field[0] field[1] field[2] row_owner row_owner_name row_contact
+      insert field[0] field[1] field[2] row_owner row_owner_name row_contact half_len
    else
       setstring wh_first "-"
       if field_count > 4
@@ -1312,7 +1451,7 @@ update competitions
       if field_count > 5
          setstring wh_last field[5]
       endif
-      insert field[0] field[1] field[2] row_owner wh_first wh_last
+      insert field[0] field[1] field[2] row_owner wh_first wh_last row_half
    endif
 endupdate
 }
@@ -1362,6 +1501,8 @@ execute "+purge_players"
 execute "+purge_teams<new_id"
 execute "+purge_fixtures<new_id"
 execute "+purge_comp_goals<new_id"
+execute "+purge_comp_live<new_id"
+execute "+purge_comp_live_goals<new_id"
 execute "+purge_comp_history<new_id"
 execute "+purge_competition<new_id"
 if current_comp = new_id
@@ -1391,7 +1532,12 @@ update competitions
       if field_count > 5
          setstring row_contact field[5]
       endif
-      insert field[0] field[1] field[2] row_owner row_owner_name row_contact
+      # DEFAULT_HALF
+      setstring row_half "20"
+      if field_count > 6
+         setstring row_half field[6]
+      endif
+      insert field[0] field[1] field[2] row_owner row_owner_name row_contact row_half
    endif
 endupdate
 }
@@ -2216,6 +2362,15 @@ iterate goals
       set gl_fixture[goal_count] = field[2]
       set gl_team[goal_count] = field[3]
       set gl_player[goal_count] = field[4]
+      set gl_minute[goal_count] = 0
+      set gl_added[goal_count] = 0
+      # field[] ISN'T CLEARED BETWEEN ROWS: OLDER ROWS HAVE NO TIME COLUMNS
+      if field_count > 6
+         ifstring field[5] != "-"
+            set gl_minute[goal_count] = field[5]
+            set gl_added[goal_count] = field[6]
+         endif
+      endif
       set goal_count + 1
    endif
 enditerate
@@ -2257,9 +2412,11 @@ ifall found = true : can_edit = false
 endif
 }
 
-# UNDER A TEAM'S NAME IN A RESULT, ITS KNOWN SCORERS: "Sam 2, Jo, 1 unknown".
-# arg[0] = FIXTURE, arg[1] = TEAM, arg[2] = ITS GOALS. NOTHING IF NONE OF ITS
-# GOALS HAS A KNOWN SCORER. NEEDS +load_comp_goals.
+# UNDER A TEAM'S NAME IN A RESULT, ITS KNOWN SCORERS: "Sam 2, Jo, 1 unknown",
+# WITH THE TIMES OF ANY GOALS RECORDED LIVE: "Sam 12' 40', Jo, 1 unknown".
+# A GOAL WITHOUT A TIME SHOWS NONE. arg[0] = FIXTURE, arg[1] = TEAM, arg[2]
+# = ITS GOALS. NOTHING IF NONE OF ITS GOALS HAS A KNOWN SCORER. NEEDS
+# +load_comp_goals.
 {+scorer_line
 if arg[2] < 1
    return
@@ -2271,7 +2428,10 @@ set sc_known = 0
 set sc_index = 0
 while sc_index < goal_count
    ifall gl_fixture[sc_index] = sc_fixture : gl_team[sc_index] = sc_team
-      set sc_known + 1
+      # A LIVE GAME'S UNKNOWN SCORERS HAVE ROWS (FOR THEIR TIMES) WITH PLAYER 0
+      if gl_player[sc_index] != 0
+         set sc_known + 1
+      endif
    endif
    set sc_index + 1
 endwhile
@@ -2283,7 +2443,9 @@ set sc_first = true
 set sc_index = 0
 while sc_index < goal_count
    ifall gl_fixture[sc_index] = sc_fixture : gl_team[sc_index] = sc_team
-      execute "+scorer_once<sc_index"
+      if gl_player[sc_index] != 0
+         execute "+scorer_once<sc_index"
+      endif
    endif
    set sc_index + 1
 endwhile
@@ -2294,19 +2456,36 @@ endif
 write "</span>"
 }
 
+# WRITES " 23'" (OR " 40+4'") FOR gl ROW arg[0], IF IT HAS A TIME
+{+goal_minute
+set sc_slot = arg[0]
+if gl_minute[sc_slot] = 0
+   return
+endif
+write " " gl_minute[sc_slot]
+if gl_added[sc_slot] > 0
+   write "+" gl_added[sc_slot]
+endif
+write "'"
+}
+
 # WRITES gl ROW arg[0]'S SCORER AND THEIR GOAL COUNT IN THIS GAME, UNLESS AN
 # EARLIER ROW ALREADY DID
 {+scorer_once
 set sc_at = arg[0]
 set sc_player = gl_player[sc_at]
-set sc_goal = 0
+set sc_rank = 0
+set sc_prev = 0
 set sc_scan = 0
 while sc_scan < goal_count
    ifall gl_fixture[sc_scan] = sc_fixture : gl_team[sc_scan] = sc_team : gl_player[sc_scan] = sc_player
       if sc_scan < sc_at
          return
       endif
-      set sc_goal + 1
+      set sc_rank + 1
+      if gl_minute[sc_scan] != 0
+         set sc_prev + 1
+      endif
    endif
    set sc_scan + 1
 endwhile
@@ -2317,8 +2496,20 @@ if sc_first = false
 endif
 set sc_first = false
 write escaped
-if sc_goal > 1
-   write " " sc_goal
+# THE TIME OF EACH GOAL IF THE GAME WAS RECORDED LIVE, ELSE HOW MANY
+if sc_prev > 0
+   set sc_scan = sc_at
+   while sc_scan < goal_count
+      ifall gl_fixture[sc_scan] = sc_fixture : gl_team[sc_scan] = sc_team : gl_player[sc_scan] = sc_player
+         execute "+goal_minute<sc_scan"
+      endif
+      set sc_scan + 1
+   endwhile
+endif
+if sc_prev = 0
+   if sc_rank > 1
+      write " " sc_rank
+   endif
 endif
 }
 
@@ -2445,6 +2636,8 @@ if game_hg < 0 : game_status = GAME_FORFEIT
    return
 endif
 set sc_fixture = edit_id
+# THE OLD ROWS, SO A GOAL KEEPS ITS TIME WHEN ITS SCORER CHANGES
+execute "+load_comp_goals<target_comp"
 set game_team = 0
 execute "+purge_fixture_goals<edit_id<game_team"
 execute "+next_goal_id"
@@ -2464,7 +2657,10 @@ execute "+log_change<edit_id"
 
 # RECORDS THE KNOWN SCORERS FROM sc_text (A COMMA-SEPARATED LIST OF PLAYER
 # IDS) FOR TEAM arg[0], AT MOST arg[1] OF THEM. ANYTHING THAT ISN'T ONE OF
-# THAT TEAM'S PLAYERS COUNTS AS UNKNOWN. ROW IDS CARRY ON FROM new_id.
+# THAT TEAM'S PLAYERS COUNTS AS UNKNOWN. ROW IDS CARRY ON FROM new_id. THE
+# FORM'S MENUS ARE IN THE ORDER THE GOALS WERE SCORED, SO THE nTH MENU
+# KEEPS THE TIME OF THE TEAM'S nTH GOAL (gl_*, LOADED BEFORE THE PURGE), AND
+# A TIMED GOAL IS KEPT EVEN WITH NO SCORER.
 {+save_side
 ifstring sc_text = ""
    return
@@ -2478,11 +2674,37 @@ endif
 set sc_index = 0
 while sc_index < sc_limit
    execute "+match_player<sc_team"
-   if sc_player != 0
-      append goals new_id target_comp sc_fixture sc_team sc_player
+   execute "+slot_time<sc_team<sc_index"
+   set found = true
+   if sc_player = 0
+      ifstring row_gminute = "-"
+         set found = false
+      endif
+   endif
+   if found = true
+      append goals new_id target_comp sc_fixture sc_team sc_player row_gminute row_gadded
       set new_id + 1
    endif
    set sc_index + 1
+endwhile
+}
+
+# THE TIME OF TEAM arg[0]'S GOAL NUMBER arg[1] (FROM 0) IN sc_fixture, IN
+# row_gminute AND row_gadded ("-" IF IT HAS NONE). NEEDS +load_comp_goals.
+{+slot_time
+setstring row_gminute "-"
+setstring row_gadded "-"
+set sc_slot = 0
+set sc_scan = 0
+while sc_scan < goal_count
+   ifall gl_fixture[sc_scan] = sc_fixture : gl_team[sc_scan] = arg[0]
+      ifall sc_slot = arg[1] : gl_minute[sc_scan] != 0
+         setstring row_gminute gl_minute[sc_scan]
+         setstring row_gadded gl_added[sc_scan]
+      endif
+      set sc_slot + 1
+   endif
+   set sc_scan + 1
 endwhile
 }
 
@@ -2505,6 +2727,13 @@ enditerate
 # DROPS FIXTURE arg[0]'S SCORERS FOR TEAM arg[1], OR FOR BOTH TEAMS IF 0
 {+purge_fixture_goals
 update goals
+   # OLDER ROWS HAVE NO TIME COLUMNS, AND field[] ISN'T CLEARED BETWEEN ROWS
+   setstring row_gminute "-"
+   setstring row_gadded "-"
+   if field_count > 6
+      setstring row_gminute field[5]
+      setstring row_gadded field[6]
+   endif
    set found = false
    if field[2] = arg[0]
       if arg[1] = 0
@@ -2515,23 +2744,43 @@ update goals
       endif
    endif
    if found = false
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] row_gminute row_gadded
    endif
 endupdate
 }
 
 {+purge_comp_goals
 update goals
+   # OLDER ROWS HAVE NO TIME COLUMNS, AND field[] ISN'T CLEARED BETWEEN ROWS
+   setstring row_gminute "-"
+   setstring row_gadded "-"
+   if field_count > 6
+      setstring row_gminute field[5]
+      setstring row_gadded field[6]
+   endif
    if field[1] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] row_gminute row_gadded
    endif
 endupdate
 }
 
 {+purge_player_goals
 update goals
+   # OLDER ROWS HAVE NO TIME COLUMNS, AND field[] ISN'T CLEARED BETWEEN ROWS
+   setstring row_gminute "-"
+   setstring row_gadded "-"
+   if field_count > 6
+      setstring row_gminute field[5]
+      setstring row_gadded field[6]
+   endif
    if field[4] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] row_gminute row_gadded
+   else
+      # A GOAL WITH A TIME STAYS, AS AN UNKNOWN SCORER'S
+      ifstring row_gminute != "-"
+         set found = 0
+         insert field[0] field[1] field[2] field[3] found row_gminute row_gadded
+      endif
    endif
 endupdate
 }
@@ -2745,6 +2994,9 @@ write "<h2>Fixtures &amp; results in " escaped "</h2>"
 execute "+load_teams<current_comp"
 execute "+load_games<current_comp"
 execute "+load_comp_goals<current_comp"
+execute "+load_comp_live<current_comp"
+# GOAL TIMES ARE WRITTEN AGAINST THIS COMPETITION'S HALF LENGTH
+set half_len = current_half
 
 # ONE LIST IN DATE AND KICK-OFF ORDER, AS FOOTBALL SITES SHOW IT: GAMES
 # ALREADY PLAYED SHOW THEIR SCORE IN PLACE OF "v", SO THE RESULTS COME FIRST
@@ -2760,6 +3012,11 @@ else
       set INDEX + 1
    endwhile
    write "</table>"
+   # A GAME IS ON: KEEP THE SCORE FRESH FOR ANYONE JUST WATCHING. NOT FOR
+   # ORGANISERS, WHO MAY BE PART WAY THROUGH ONE OF THE FORMS BELOW.
+   ifall live_count > 0 : can_edit = false
+      write "<script>setTimeout(function() { location.reload(); }, 60000);</script>"
+   endif
    if any_washout = true
       write "<p class=~key~>P - P: washed out or called off, and not counted in the table. "
       if can_edit = true
@@ -2838,15 +3095,21 @@ set game_key = g_key[game_pos]
 execute "+date_label<game_key"
 set game_time = g_time[game_pos]
 execute "+time_label<game_time"
-if g_hg[game_pos] = -1
-   if g_st[game_pos] = GAME_WASHOUT
-      write "<tr class=~washout~>"
-      set any_washout = true
-   else
-      write "<tr>"
-   endif
+set sc_fixture = g_id[game_pos]
+execute "+find_live<sc_fixture"
+if live_at != -1
+   write "<tr class=~live~>"
 else
-   write "<tr class=~played~>"
+   if g_hg[game_pos] = -1
+      if g_st[game_pos] = GAME_WASHOUT
+         write "<tr class=~washout~>"
+         set any_washout = true
+      else
+         write "<tr>"
+      endif
+   else
+      write "<tr class=~played~>"
+   endif
 endif
 write "<td class=~date~>" date_label "</td><td class=~date~>" time_label "</td><td class=~home~>"
 set game_team = g_home[game_pos]
@@ -2860,15 +3123,27 @@ ifall g_st[game_pos] = GAME_FORFEIT : g_hg[game_pos] = 0
    write "<span class=~scorers~>forfeited</span>"
 endif
 write "</td><td class=~score~>"
-if g_hg[game_pos] = -1
-   # P - P IS FOOTBALL'S SHORTHAND FOR A POSTPONED GAME
-   if g_st[game_pos] = GAME_WASHOUT
-      write "P - P"
-   else
-      write "v"
-   endif
+if live_at != -1
+   # THE SCORE SO FAR, LINKING TO THE LIVE PAGE, AND THE MATCH MINUTE
+   setstring action "live " g_id[game_pos]
+   setstring team_label lv_h[live_at] " - " lv_a[live_at]
+   hyperlinkNE team_label action
+   set sc_index = lv_phase[live_at]
+   set sc_goal = lv_start[live_at]
+   write "<span class=~livetag~>LIVE "
+   execute "+live_clock<sc_index<sc_goal<half_len<clockmini"
+   write "</span>"
 else
-   write g_hg[game_pos] " - " g_ag[game_pos]
+   if g_hg[game_pos] = -1
+      # P - P IS FOOTBALL'S SHORTHAND FOR A POSTPONED GAME
+      if g_st[game_pos] = GAME_WASHOUT
+         write "P - P"
+      else
+         write "v"
+      endif
+   else
+      write g_hg[game_pos] " - " g_ag[game_pos]
+   endif
 endif
 write "</td><td class=~home~>"
 set game_team = g_away[game_pos]
@@ -2885,19 +3160,30 @@ write "</td>"
 if can_edit = true
    write "<td>"
    setstring action "score fixture " g_id[game_pos]
-   if g_hg[game_pos] = -1
-      hyperlinkNE "Enter result" action
-      write " &middot; "
-      setstring action "reschedule fixture " g_id[game_pos]
-      hyperlinkNE "Change time" action
+   if live_at != -1
+      setstring action "live " g_id[game_pos]
+      hyperlinkNE "Live game" action
    else
-      hyperlinkNE "Edit score" action
-      set sc_goal = g_hg[game_pos]
-      set sc_goal + g_ag[game_pos]
-      ifall sc_goal > 0 : g_st[game_pos] != GAME_FORFEIT
+      if g_hg[game_pos] = -1
+         if g_st[game_pos] != GAME_WASHOUT
+            setstring action "live " g_id[game_pos]
+            hyperlinkNE "Start game" action
+            write " &middot; "
+            setstring action "score fixture " g_id[game_pos]
+         endif
+         hyperlinkNE "Enter result" action
          write " &middot; "
-         setstring action "scorers " g_id[game_pos]
-         hyperlinkNE "Scorers" action
+         setstring action "reschedule fixture " g_id[game_pos]
+         hyperlinkNE "Change time" action
+      else
+         hyperlinkNE "Edit score" action
+         set sc_goal = g_hg[game_pos]
+         set sc_goal + g_ag[game_pos]
+         ifall sc_goal > 0 : g_st[game_pos] != GAME_FORFEIT
+            write " &middot; "
+            setstring action "scorers " g_id[game_pos]
+            hyperlinkNE "Scorers" action
+         endif
       endif
    endif
    write " &middot; "
@@ -4158,6 +4444,633 @@ execute "+scorer_form<edit_id"
 }
 
 # -----------------------------------------------------------------------------
+# LIVE GAMES (SEE THE NOTE WITH THEIR VARIABLES)
+# -----------------------------------------------------------------------------
+
+# THE LENGTH OF A HALF IN COMPETITION arg[0], IN half_len
+{+comp_half
+set half_len = DEFAULT_HALF
+iterate competitions
+   if field[0] = arg[0]
+      if field_count > 6
+         set half_len = field[6]
+      endif
+   endif
+enditerate
+}
+
+# WHETHER FIXTURE arg[0] IS BEING RECORDED LIVE, IN live_on, AND IF SO ITS
+# PHASE AND WHEN THAT BEGAN. ITS GOALS SO FAR GO IN THE lgl_* ARRAYS, IN
+# THE ORDER THEY WERE SCORED, AND THE SCORE IN live_h - live_a.
+{+load_live
+set live_on = false
+set live_h = 0
+set live_a = 0
+set live_goal_count = 0
+iterate live
+   if field[0] = arg[0]
+      set live_on = true
+      set game_home = field[2]
+      set live_phase = field[3]
+      set live_start = field[4]
+   endif
+enditerate
+if live_on = false
+   return
+endif
+iterate livegoals
+   if field[2] = arg[0]
+      if live_goal_count < MAX_LIVE_GOALS
+         set lgl_team[live_goal_count] = field[3]
+         set lgl_player[live_goal_count] = field[4]
+         set lgl_half[live_goal_count] = field[5]
+         set lgl_minute[live_goal_count] = field[6]
+         set live_goal_count + 1
+      endif
+      if field[3] = game_home
+         set live_h + 1
+      else
+         set live_a + 1
+      endif
+   endif
+enditerate
+}
+
+# COMPETITION arg[0]'S LIVE GAMES AND THEIR SCORES, FOR THE FIXTURES LIST,
+# IN THE lv_* ARRAYS. THE HOME TEAM IS KEPT IN offside-live.csv SO EACH
+# GOAL CAN BE PUT TO A SIDE WITHOUT LOOKING UP THE FIXTURE.
+{+load_comp_live
+set live_count = 0
+iterate live
+   ifall field[1] = arg[0] : live_count < MAX_LIVE
+      set lv_fixture[live_count] = field[0]
+      set lv_h[live_count] = field[2]
+      set lv_phase[live_count] = field[3]
+      set lv_start[live_count] = field[4]
+      set live_count + 1
+   endif
+enditerate
+# lv_h HELD THE HOME TEAM WHILE LOADING; lv_a COUNTS ITS GOALS, AND THE
+# REST ARE THE AWAY SIDE'S. THEY'RE SORTED OUT BELOW.
+set live_at = 0
+while live_at < live_count
+   set lv_a[live_at] = 0
+   set live_at + 1
+endwhile
+iterate livegoals
+   if field[1] = arg[0]
+      set live_at = 0
+      while live_at < live_count
+         if lv_fixture[live_at] = field[2]
+            if lv_h[live_at] = field[3]
+               set lv_a[live_at] + 1000
+            else
+               set lv_a[live_at] + 1
+            endif
+         endif
+         set live_at + 1
+      endwhile
+   endif
+enditerate
+set live_at = 0
+while live_at < live_count
+   set lv_h[live_at] = lv_a[live_at]
+   set lv_h[live_at] / 1000
+   set lv_a[live_at] % 1000
+   set live_at + 1
+endwhile
+}
+
+# THE INDEX IN THE lv_* ARRAYS OF FIXTURE arg[0], IN live_at (-1 IF IT
+# ISN'T LIVE)
+{+find_live
+set live_mark = -1
+set live_at = 0
+while live_at < live_count
+   if lv_fixture[live_at] = arg[0]
+      set live_mark = live_at
+   endif
+   set live_at + 1
+endwhile
+set live_at = live_mark
+}
+
+# A MATCH CLOCK THE PAGE'S SCRIPT (+local_header) KEEPS RUNNING: arg[0] =
+# PHASE, arg[1] = WHEN IT BEGAN, arg[2] = HALF LENGTH. string_arg[3] IS
+# "clockfull" FOR THE LIVE PAGE'S mm:ss OR "clockmini" FOR THE FIXTURES
+# LIST'S MINUTE.
+{+live_clock
+set now = unixtime
+write "<span class=~liveclock " string_arg[3] "~ data-phase=~" arg[0] "~ data-start=~" arg[1]
+write "~ data-now=~" now "~ data-half=~" arg[2] "~></span>"
+}
+
+# MINUTE arg[1] OF HALF arg[0] AS FOOTBALL COUNTS IT: THE MATCH MINUTE IN
+# ml_base AND ANY ADDED TIME IN ml_extra (40 AND 4 FOR "40+4'"). NEEDS
+# half_len.
+{+match_minute
+set ml_base = 0
+if arg[0] = 2
+   set ml_base = half_len
+endif
+set ml_extra = 0
+if arg[1] > half_len
+   set ml_base + half_len
+   set ml_extra = arg[1]
+   set ml_extra - half_len
+else
+   set ml_base + arg[1]
+endif
+}
+
+# THE SAME AS TEXT, IN minute_label: "23'", OR "40+4'" IN ADDED TIME
+{+minute_label
+execute "+match_minute<arg[0]<arg[1]"
+if ml_extra > 0
+   setstring minute_label ml_base "+" ml_extra "'"
+else
+   setstring minute_label ml_base "'"
+endif
+}
+
+# THE CHECKS EVERY LIVE-GAME CHANGE STARTS WITH, FOR FIXTURE arg[0]. LEAVES
+# allowed SAYING WHETHER TO GO AHEAD, WITH THE FIXTURE, ITS TEAMS, ITS HALF
+# LENGTH AND ITS LIVE STATE LOADED.
+{+live_ok
+set allowed = false
+set edit_id = arg[0]
+execute "+find_fixture<edit_id"
+if target_comp = 0
+   return
+endif
+execute "+comp_editable<target_comp"
+if allowed = false
+   execute "+deny"
+   return
+endif
+execute "+load_teams<target_comp"
+execute "+comp_half<target_comp"
+execute "+load_live<edit_id"
+# A CHANGE TO A LIVE GAME LANDS BACK ON ITS PAGE, AND RELOADING THAT IS SAFE
+setstring keep_command "live " edit_id
+}
+
+# SHOWS A GAME'S LIVE PAGE. ANYONE CAN WATCH; ONLY ORGANISERS GET THE
+# BUTTONS. IT ONLY SHOWS THINGS, SO IT'S SAFE AS A LINK AND TO RELOAD.
+grammar live $integer     >live_game
+
+{+live_game
+set edit_id = $integer
+execute "+find_fixture<edit_id"
+if target_comp = 0
+   write "<p class=~notice~>That game has been deleted.</p>"
+   return
+endif
+execute "+comp_editable<target_comp"
+execute "+load_teams<target_comp"
+execute "+comp_half<target_comp"
+execute "+load_live<edit_id"
+setstring keep_command "live " edit_id
+execute "+live_panel<edit_id"
+}
+
+# THE LIVE PAGE FOR FIXTURE arg[0], AFTER +find_fixture, +load_teams,
+# +comp_half AND +load_live. allowed SAYS WHETHER TO SHOW THE BUTTONS.
+{+live_panel
+set live_mark = allowed
+write "<div class=~scoreform livegame~><p><b>"
+if live_on = true
+   write "Live"
+else
+   write "Match day"
+endif
+write "</b> &middot; " date_label "</p>"
+
+write "<div class=~board~><span class=~hometeam~>"
+execute "+team_label<game_home"
+escapestring escaped team_label
+write escaped "</span><span class=~livescore~>"
+if live_on = true
+   write live_h " - " live_a
+else
+   if game_hg = -1
+      write "v"
+   else
+      write game_hg " - " game_ag
+   endif
+endif
+write "</span><span class=~awayteam~>"
+execute "+team_label<game_away"
+escapestring escaped team_label
+write escaped "</span></div>"
+
+if live_on = false
+   if game_hg != -1
+      write "<p>This game is over; its result is in the fixtures below.</p></div>"
+      return
+   endif
+   if game_status = GAME_WASHOUT
+      write "<p>This game was washed out. Give it a new date with <b>Change time</b> to play it.</p></div>"
+      return
+   endif
+   if live_mark = false
+      write "<p>This game hasn't kicked off yet.</p></div>"
+      return
+   endif
+   write "<form class=~livecontrol~><input type=~hidden~ name=~command~ value=~kick off " arg[0] "~/>"
+   hidden
+   write "<input type=~submit~ class=~kickoff~ value=~Kick off~></form>"
+   write "<p class=~key~>Starts the match clock (halves of " half_len " minutes). "
+   write "Then tap <b>Goal</b> for each one as it goes in.</p></div>"
+   return
+endif
+
+execute "+live_clock<live_phase<live_start<half_len<clockfull"
+write "<p class=~key clocknote~>"
+if live_phase = PHASE_FIRST
+   write "First half"
+endif
+if live_phase = PHASE_BREAK
+   write "Half time"
+endif
+if live_phase = PHASE_SECOND
+   write "Second half"
+endif
+write " &middot; halves of " half_len " minutes</p>"
+
+if live_mark = true
+   if live_phase != PHASE_BREAK
+      write "<div class=~goalforms~>"
+      setstring sc_text "home"
+      execute "+goal_form<arg[0]<game_home"
+      setstring sc_text "away"
+      execute "+goal_form<arg[0]<game_away"
+      write "</div>"
+   endif
+endif
+
+if live_goal_count > 0
+   write "<ol class=~livegoals~>"
+   set sc_index = 0
+   while sc_index < live_goal_count
+      set live_half = lgl_half[sc_index]
+      set sc_goal = lgl_minute[sc_index]
+      execute "+minute_label<live_half<sc_goal"
+      write "<li><span class=~when~>" minute_label "</span> "
+      set sc_player = lgl_player[sc_index]
+      if sc_player = 0
+         write "Unknown scorer"
+      else
+         execute "+player_name<sc_player"
+         escapestring escaped player_label
+         write escaped
+      endif
+      set sc_team = lgl_team[sc_index]
+      execute "+team_label<sc_team"
+      escapestring escaped team_label
+      write " <span class=~key~>(" escaped ")</span></li>"
+      set sc_index + 1
+   endwhile
+   write "</ol>"
+endif
+
+if live_mark = false
+   # NO ONE WATCHING HAS TO KEEP TAPPING RELOAD; THE ADDRESS STILL SAYS
+   # 'live', SO A RELOAD COMES BACK HERE
+   write "<p class=~key~>The score updates by itself every 30 seconds.</p></div>"
+   write "<script>setTimeout(function() { location.reload(); }, 30000);</script>"
+   return
+endif
+
+write "<div class=~livecontrols~>"
+if live_phase = PHASE_FIRST
+   execute "+live_button<half time<arg[0]<Half time"
+endif
+if live_phase = PHASE_BREAK
+   execute "+live_button<second half<arg[0]<Start second half"
+endif
+if live_goal_count > 0
+   execute "+live_button<disallow goal<arg[0]<Undo last goal"
+endif
+setstring sc_text "Full time? This saves the result as it stands."
+execute "+live_confirm_button<full time<arg[0]<Full time"
+setstring sc_text "Stop recording this game? Its goals so far will be thrown away."
+execute "+live_confirm_button<abandon game<arg[0]<Abandon"
+write "</div></div>"
+}
+
+# ONE TEAM'S "GOAL" BUTTON, WITH A MENU TO SAY WHO SCORED (UNKNOWN UNLESS
+# SOMEONE PICKS A NAME). arg[0] = FIXTURE, arg[1] = TEAM, sc_text = "home"
+# OR "away".
+{+goal_form
+execute "+team_label<arg[1]"
+escapestring escaped team_label
+write "<form class=~goal~><input type=~hidden~ name=~command~ value=~goal " sc_text " " arg[0] "~/>"
+hidden
+write "<select name=~scorer~ class=~jaclform~>"
+set sc_player = 0
+execute "+player_options<arg[1]<sc_player"
+write "</select><input type=~submit~ value=~Goal: " escaped "~></form>"
+}
+
+# A ONE-BUTTON FORM SENDING 'string_arg[0] arg[1]', LABELLED string_arg[2]
+{+live_button
+write "<form class=~livecontrol~><input type=~hidden~ name=~command~ value=~" string_arg[0] " " arg[1] "~/>"
+hidden
+write "<input type=~submit~ value=~" string_arg[2] "~></form>"
+}
+
+# THE SAME, BUT ASKING sc_text FIRST, FOR THE BUTTONS THAT CAN'T BE UNDONE
+{+live_confirm_button
+write "<form class=~livecontrol~ onsubmit=~return confirm(this.dataset.ask);~ data-ask=~" sc_text "~>"
+write "<input type=~hidden~ name=~command~ value=~" string_arg[0] " " arg[1] "~/>"
+hidden
+write "<input type=~submit~ value=~" string_arg[2] "~></form>"
+}
+
+grammar kick off $integer     >kick_off
+
+{+kick_off
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+if live_on = true
+   write "<p class=~notice~>This game has already kicked off.</p>"
+   execute "+live_panel<edit_id"
+   return
+endif
+if game_hg != -1 : game_status = GAME_WASHOUT
+   setstring keep_command ""
+   write "<p class=~notice~>This game can't be started: it already has a result or was washed out.</p>"
+   return
+endif
+# CLEAR ANY GOALS LEFT BY A RECORDING THAT WAS CUT SHORT
+execute "+drop_live_goals<edit_id"
+set now = unixtime
+append live edit_id target_comp game_home PHASE_FIRST now
+execute "+load_live<edit_id"
+execute "+match_text"
+setstring log_what "kicked off " match_text
+execute "+log_change<edit_id"
+execute "+live_panel<edit_id"
+}
+
+grammar goal home $integer     >goal_home
+
+{+goal_home
+execute "+record_goal<$integer<1"
+}
+
+grammar goal away $integer     >goal_away
+
+{+goal_away
+execute "+record_goal<$integer<2"
+}
+
+# A GOAL IN FIXTURE arg[0] FOR THE HOME (arg[1] = 1) OR AWAY (2) SIDE,
+# SCORED BY live_scorer_p IF THAT'S ONE OF THE SIDE'S PLAYERS
+{+record_goal
+set live_side = arg[1]
+execute "+live_ok<arg[0]"
+if allowed = false
+   return
+endif
+if live_on = false
+   setstring keep_command ""
+   write "<p class=~notice~>That game isn't being recorded live.</p>"
+   return
+endif
+if live_phase = PHASE_BREAK
+   write "<p class=~notice~>It's half time. Start the second half before adding goals.</p>"
+   execute "+live_panel<edit_id"
+   return
+endif
+set sc_team = game_home
+if live_side = 2
+   set sc_team = game_away
+endif
+execute "+side_player<sc_team<live_scorer_p"
+set live_half = 1
+if live_phase = PHASE_SECOND
+   set live_half = 2
+endif
+# THE MINUTE IT'S IN, AS FOOTBALL COUNTS IT: THE FIRST MINUTE IS 1'
+set now = unixtime
+set live_minute = now
+set live_minute - live_start
+set live_minute / 60
+set live_minute + 1
+execute "+next_live_goal_id"
+append livegoals new_id target_comp edit_id sc_team sc_player live_half live_minute
+execute "+load_live<edit_id"
+execute "+minute_label<live_half<live_minute"
+write "<p class=~notice goalnotice~>Goal! "
+if sc_player != 0
+   execute "+player_name<sc_player"
+   escapestring escaped player_label
+   write escaped ", "
+endif
+execute "+team_label<sc_team"
+escapestring escaped team_label
+write escaped ", " minute_label "</p>"
+execute "+live_panel<edit_id"
+}
+
+# arg[1] IF IT'S ONE OF TEAM arg[0]'S PLAYERS, ELSE 0 (UNKNOWN), IN
+# sc_player
+{+side_player
+set sc_player = 0
+iterate players
+   ifall field[0] = arg[1] : field[1] = arg[0]
+      set sc_player = arg[1]
+   endif
+enditerate
+}
+
+{+next_live_goal_id
+set new_id = 0
+iterate livegoals
+   if field[0] > new_id
+      set new_id = field[0]
+   endif
+enditerate
+set new_id + 1
+}
+
+# NOT 'undo', WHICH THE INTERPRETER KEEPS FOR ITSELF
+grammar disallow goal $integer     >undo_goal
+
+{+undo_goal
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+if live_goal_count = 0
+   execute "+live_panel<edit_id"
+   return
+endif
+set new_id = 0
+iterate livegoals
+   ifall field[2] = edit_id : field[0] > new_id
+      set new_id = field[0]
+   endif
+enditerate
+execute "+drop_live_goal<new_id"
+execute "+load_live<edit_id"
+write "<p class=~notice~>Last goal taken off.</p>"
+execute "+live_panel<edit_id"
+}
+
+grammar half time $integer     >half_time
+
+{+half_time
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+if live_phase = PHASE_FIRST
+   set live_phase = PHASE_BREAK
+   execute "+set_live_phase<edit_id<live_phase"
+   execute "+load_live<edit_id"
+endif
+execute "+live_panel<edit_id"
+}
+
+grammar second half $integer     >second_half
+
+{+second_half
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+if live_phase = PHASE_BREAK
+   set live_phase = PHASE_SECOND
+   execute "+set_live_phase<edit_id<live_phase"
+   execute "+load_live<edit_id"
+endif
+execute "+live_panel<edit_id"
+}
+
+grammar full time $integer     >full_time
+
+{+full_time
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+setstring keep_command ""
+if live_on = false
+   write "<p class=~notice~>That game isn't being recorded live.</p>"
+   return
+endif
+setstring new_status "-"
+execute "+set_score<edit_id<live_h<live_a"
+set game_team = 0
+execute "+purge_fixture_goals<edit_id<game_team"
+execute "+next_goal_id"
+# EVERY GOAL KEEPS ITS TIME, SO EVEN AN UNKNOWN SCORER'S GETS A ROW
+set sc_index = 0
+while sc_index < live_goal_count
+   set sc_team = lgl_team[sc_index]
+   set sc_player = lgl_player[sc_index]
+   set live_half = lgl_half[sc_index]
+   set sc_goal = lgl_minute[sc_index]
+   execute "+match_minute<live_half<sc_goal"
+   append goals new_id target_comp edit_id sc_team sc_player ml_base ml_extra
+   set new_id + 1
+   set sc_index + 1
+endwhile
+execute "+drop_live<edit_id"
+execute "+drop_live_goals<edit_id"
+execute "+find_fixture<edit_id"
+write "<p class=~notice~>Full time: "
+execute "+write_match"
+write ".</p>"
+execute "+match_text"
+setstring log_what "entered the result " match_text " at full time"
+execute "+log_change<edit_id"
+# ANY GOAL LEFT AS UNKNOWN CAN STILL BE PUT TO A NAME
+execute "+scorer_form<edit_id"
+}
+
+grammar abandon game $integer     >abandon_game
+
+{+abandon_game
+execute "+live_ok<$integer"
+if allowed = false
+   return
+endif
+setstring keep_command ""
+if live_on = false
+   write "<p class=~notice~>That game isn't being recorded live.</p>"
+   return
+endif
+execute "+drop_live<edit_id"
+execute "+drop_live_goals<edit_id"
+execute "+match_text"
+setstring log_what "abandoned the live recording of " match_text
+execute "+log_change<edit_id"
+write "<p class=~notice~>Stopped recording. Nothing was saved, so the fixture is as it was.</p>"
+}
+
+# EACH update LIVES IN ITS OWN FUNCTION: update ABORTS ITS CALLER WHEN THE
+# FILE DOESN'T EXIST YET
+
+# FIXTURE arg[0] MOVES TO PHASE arg[1], STARTING NOW
+{+set_live_phase
+set now = unixtime
+update live
+   if field[0] = arg[0]
+      insert field[0] field[1] field[2] arg[1] now
+   else
+      insert field[0] field[1] field[2] field[3] field[4]
+   endif
+endupdate
+}
+
+{+drop_live
+update live
+   if field[0] != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4]
+   endif
+endupdate
+}
+
+{+drop_live_goals
+update livegoals
+   if field[2] != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4] field[5] field[6]
+   endif
+endupdate
+}
+
+# REMOVES LIVE GOAL ROW arg[0]
+{+drop_live_goal
+update livegoals
+   if field[0] != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4] field[5] field[6]
+   endif
+endupdate
+}
+
+{+purge_comp_live
+update live
+   if field[1] != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4]
+   endif
+endupdate
+}
+
+{+purge_comp_live_goals
+update livegoals
+   if field[1] != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4] field[5] field[6]
+   endif
+endupdate
+}
+
+# -----------------------------------------------------------------------------
 # CHANGE HISTORY
 # -----------------------------------------------------------------------------
 
@@ -4474,6 +5387,8 @@ setstring log_what "deleted " match_text " (" date_label ")"
 execute "+remove_fixture<edit_id"
 set game_team = 0
 execute "+purge_fixture_goals<edit_id<game_team"
+execute "+drop_live<edit_id"
+execute "+drop_live_goals<edit_id"
 execute "+log_change<edit_id"
 if game_hg = -1
    write "<p class=~notice~>Fixture deleted.</p>"
@@ -5186,6 +6101,26 @@ write "var t = f.querySelector('input[name=ftoken]'); "
 write "if (!t) { t = document.createElement('input'); t.type = 'hidden'; t.name = 'ftoken'; f.appendChild(t); } "
 write "t.value = f.jaclToken || (1 + Math.floor(Math.random() * 1999999999)); }, true); })();</script>"
 
+# THE MATCH CLOCKS OF LIVE GAMES (+live_clock). EACH GIVES WHEN ITS PHASE
+# BEGAN AND THE SERVER'S TIME WHEN THE PAGE WAS MADE, SO A PHONE WHOSE OWN
+# CLOCK IS OUT STILL SHOWS THE RIGHT TIME. ONCE A HALF IS UP THE CLOCK TURNS
+# RED, COUNTS THE TIME ADDED ON, AND THE PHONE BUZZES (WHERE IT CAN).
+write "<script>(function() { "
+write "function two(n) { return (n < 10 ? '0' : '') + n; } "
+write "function tick() { document.querySelectorAll('.liveclock').forEach(function(c) { "
+write "if (c.jaclSkew === undefined) c.jaclSkew = c.dataset.now - Date.now() / 1000; "
+write "var p = +c.dataset.phase, half = c.dataset.half * 60, big = c.classList.contains('clockfull'); "
+write "var s = Math.max(0, Math.floor(Date.now() / 1000 + c.jaclSkew - c.dataset.start)); "
+write "if (p == 2) { c.textContent = big ? 'Half time ' + Math.floor(s / 60) + ':' + two(s % 60) : 'HT'; return; } "
+write "var base = p == 3 ? half : 0, over = s - half; "
+write "c.classList.toggle('over', over >= 0); "
+write "if (big && over >= 0 && over < 2 && !c.jaclBuzzed && navigator.vibrate) { c.jaclBuzzed = true; navigator.vibrate([400, 200, 400]); } "
+write "if (big) c.textContent = over < 0 ? Math.floor((base + s) / 60) + ':' + two((base + s) % 60) "
+write ": (base + half) / 60 + ':00 +' + Math.floor(over / 60) + ':' + two(over % 60); "
+write "else c.textContent = over < 0 ? (Math.floor((base + s) / 60) + 1) + String.fromCharCode(39) "
+write ": (base + half) / 60 + '+' + (Math.floor(over / 60) + 1) + String.fromCharCode(39); }); } "
+write "document.addEventListener('DOMContentLoaded', function() { tick(); setInterval(tick, 1000); }); })();</script>"
+
 ifstring google_client_id = ""
    return
 endif
@@ -5289,6 +6224,24 @@ print:
    form.scoreentry span { margin: 0 4px; }^
    form.scoreentry span.buttons { margin-left: 14px; }^
    form.scoreentry span.buttons a { margin-left: 8px; }^
+   table.games tr.live td { background-color: #fff6d0; }^
+   span.livetag { display: block; font-size: 8.5pt; color: #c62828; font-weight: bold; }^
+   div.livegame { max-width: 640px; }^
+   div.livegame div.board { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; margin: 10px 0; font-size: 14pt; font-weight: bold; }^
+   div.livegame div.board span.hometeam { text-align: right; }^
+   div.livegame span.livescore { font-size: 28pt; white-space: nowrap; }^
+   span.liveclock.clockfull { display: block; text-align: center; font-size: 30pt; font-variant-numeric: tabular-nums; }^
+   span.liveclock.over { color: #c62828; }^
+   p.clocknote { text-align: center; margin-top: 0; }^
+   div.livegame form { display: block; margin: 0; }^
+   div.goalforms { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }^
+   form.goal select { display: block; width: 100%; margin-bottom: 6px; }^
+   form.goal input[type=submit], input.kickoff { width: 100%; padding: 14px 6px; font-size: 13pt; font-weight: bold; background-color: #2e5e2e; color: white; border: none; border-radius: 6px; white-space: normal; }^
+   ol.livegoals { font-size: 11pt; line-height: 1.6; }^
+   ol.livegoals span.when { display: inline-block; min-width: 3.5em; font-weight: bold; }^
+   div.livecontrols { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }^
+   div.livecontrols input { padding: 8px 14px; }^
+   p.goalnotice { font-weight: bold; }^
    @media (max-width: 700px) {^
       div#main { padding: 12px 10px; }^
       h2 { font-size: 14pt; margin-top: 4px; }^
@@ -5308,6 +6261,8 @@ print:
       table.games tr.played { background-color: #eef4ee; }^
       table.games td { display: block; border: none; padding: 0; overflow: visible; white-space: normal; background: none; }^
       table.games tr.played td { background: none; }^
+      table.games tr.live { background-color: #fff6d0; }^
+      table.games tr.live td { background: none; }^
       table.games td:nth-child(1) { grid-column: 1 / 3; grid-row: 1; font-size: 9pt; color: #555555; }^
       table.games td:nth-child(2) { grid-column: 3; grid-row: 1; font-size: 9pt; color: #555555; text-align: right; }^
       table.games td:nth-child(3) { grid-column: 1; grid-row: 2; text-align: right; padding-top: 3px; }^
