@@ -4717,18 +4717,17 @@ if live_goal_count > 0
       set sc_goal = lgl_minute[sc_index]
       execute "+minute_label<live_half<sc_goal"
       write "<li><span class=~when~>" minute_label "</span> "
+      # A GOAL NO ONE PUT A NAME TO SHOWS JUST ITS TEAM
       set sc_player = lgl_player[sc_index]
-      if sc_player = 0
-         write "Unknown scorer"
-      else
+      if sc_player != 0
          execute "+player_name<sc_player"
          escapestring escaped player_label
-         write escaped
+         write escaped " "
       endif
       set sc_team = lgl_team[sc_index]
       execute "+team_label<sc_team"
       escapestring escaped team_label
-      write " <span class=~key~>(" escaped ")</span></li>"
+      write "<span class=~key~>(" escaped ")</span></li>"
       set sc_index + 1
    endwhile
    write "</ol>"
