@@ -109,11 +109,24 @@ tester list** — *not* the `jacl-discuss` archive (a different-purpose group; l
 it as its historical record). Mirrors Wryter's `wryter-testers` setup.
 
 1. **Google Groups** (`groups.google.com`, signed in as the tester account):
-   create **`jacl-testers@googlegroups.com`**. Set *Who can join* → **Anyone can
-   join** (max volume — "the more testers the better early on"); *Who can post* →
-   members, with **new-member first-post moderation** on (open join invites spam).
+   create **`jacl-testers@googlegroups.com`**, then in **Group settings** set:
+   - *Who can join the group* → **Anyone on the web can join** (max volume — "the
+     more testers the better early on"). The "can ask" option makes every tester
+     wait on a manual approval, and their join button reads "Ask to join group".
+   - *Who can view conversations* → **Group members** (or *Anyone on the web*).
+     This is a **separate** setting from joining: left at managers/owners, a
+     tester who has just joined lands on "You don't have permission to access
+     this content" and reasonably assumes the join failed.
+   - *Who can post* → **Group members**, with **new-member first-post
+     moderation** on (open join invites spam).
+
    Add yourself as an actual **member** (not a pending invite). The group doubles
-   as the tester **feedback/discussion forum**.
+   as the tester **feedback/discussion forum**. Check the result from a private
+   window signed in to a plain @gmail.com account: the button should read **Join
+   group** and the page should show an (empty) conversation list after joining.
+   Then post a **"Start here: how to install the JACL Android beta"** thread
+   (join → opt-in URL on the device, same Google account → install; stay opted in
+   14 days; post bugs/feedback as new conversations).
 2. **Play Console → JACL → Testing → Closed testing → (track) → Testers**: attach
    `jacl-testers@googlegroups.com` → **Save changes**. (Uploading a build to a
    track does *not* attach testers — this step is separate.)
@@ -125,6 +138,11 @@ it as its historical record). Mirrors Wryter's `wryter-testers` setup.
 **Gotchas (all hit during the Wryter setup):**
 - A Google Group's **email address is permanent** — you can't rename it, only
   recreate. The *display name* is editable.
+- Viewing the group from a **Google Workspace** account shows an **External**
+  badge and is subject to that Workspace's policies, so it isn't what testers
+  see — test settings from a plain @gmail.com account. (2026-12: `jacl-testers`
+  was found on "can ask" + members-can't-view; `wryter-testers` on
+  members-can't-view. Both fixed.)
 - A **brand-new group takes minutes-to-hours to propagate** before Play's tester
   check sees it; until then the opt-in URL returns **"App not available"** even
   for a confirmed member. To unblock one person instantly, add their email as a
