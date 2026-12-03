@@ -4762,13 +4762,14 @@ write "</div></div>"
 # SOMEONE PICKS A NAME). arg[0] = FIXTURE, arg[1] = TEAM, sc_text = "home"
 # OR "away".
 {+goal_form
-execute "+team_label<arg[1]"
-escapestring escaped team_label
 write "<form class=~goal~><input type=~hidden~ name=~command~ value=~goal " sc_text " " arg[0] "~/>"
 hidden
 write "<select name=~scorer~ class=~jaclform~>"
 set sc_player = 0
 execute "+player_options<arg[1]<sc_player"
+# THE TEAM'S NAME ONLY NOW: +player_options USES escaped FOR EACH PLAYER
+execute "+team_label<arg[1]"
+escapestring escaped team_label
 write "</select><input type=~submit~ value=~Goal: " escaped "~></form>"
 }
 
