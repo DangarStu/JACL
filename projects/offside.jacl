@@ -4677,7 +4677,7 @@ if live_on = false
       write "<p>This game hasn't kicked off yet.</p></div>"
       return
    endif
-   write "<form class=~livecontrol~><input type=~hidden~ name=~command~ value=~kick off " arg[0] "~/>"
+   write "<form class=~livecontrol~ data-whistle=~kickoff~><input type=~hidden~ name=~command~ value=~kick off " arg[0] "~/>"
    hidden
    write "<input type=~submit~ class=~kickoff~ value=~Kick off~></form>"
    write "<p class=~key~>Starts the match clock (halves of " half_len " minutes). "
@@ -4743,18 +4743,18 @@ endif
 
 write "<div class=~livecontrols~>"
 if live_phase = PHASE_FIRST
-   execute "+live_button<half time<arg[0]<Half time"
+   execute "+live_button<half time<arg[0]<Half time<halftime"
 endif
 if live_phase = PHASE_BREAK
-   execute "+live_button<second half<arg[0]<Start second half"
+   execute "+live_button<second half<arg[0]<Start second half<kickoff"
 endif
 if live_goal_count > 0
-   execute "+live_button<disallow goal<arg[0]<Undo last goal"
+   execute "+live_button<disallow goal<arg[0]<Undo last goal<none"
 endif
 setstring sc_text "Full time? This saves the result as it stands."
-execute "+live_confirm_button<full time<arg[0]<Full time"
+execute "+live_confirm_button<full time<arg[0]<Full time<fulltime"
 setstring sc_text "Stop recording this game? Its goals so far will be thrown away."
-execute "+live_confirm_button<abandon game<arg[0]<Abandon"
+execute "+live_confirm_button<abandon game<arg[0]<Abandon<none"
 write "</div></div>"
 }
 
@@ -4762,27 +4762,30 @@ write "</div></div>"
 # SOMEONE PICKS A NAME). arg[0] = FIXTURE, arg[1] = TEAM, sc_text = "home"
 # OR "away".
 {+goal_form
-write "<form class=~goal~><input type=~hidden~ name=~command~ value=~goal " sc_text " " arg[0] "~/>"
+write "<form class=~goal~ data-whistle=~goal~><input type=~hidden~ name=~command~ value=~goal " sc_text " " arg[0] "~/>"
 hidden
-write "<select name=~scorer~ class=~jaclform~>"
+# PICKING A SCORER PUTS THEIR NAME ON THE BUTTON; BACK TO UNKNOWN, THE TEAM'S
+write "<select name=~scorer~ class=~jaclform~ onchange=~var b = this.form.querySelector('input[type=submit]'); "
+write "b.value = 'Goal: ' + (this.value == '0' ? b.dataset.team : this.options[this.selectedIndex].text);~>"
 set sc_player = 0
 execute "+player_options<arg[1]<sc_player"
 # THE TEAM'S NAME ONLY NOW: +player_options USES escaped FOR EACH PLAYER
 execute "+team_label<arg[1]"
 escapestring escaped team_label
-write "</select><input type=~submit~ value=~Goal: " escaped "~></form>"
+write "</select><input type=~submit~ data-team=~" escaped "~ value=~Goal: " escaped "~></form>"
 }
 
-# A ONE-BUTTON FORM SENDING 'string_arg[0] arg[1]', LABELLED string_arg[2]
+# A ONE-BUTTON FORM SENDING 'string_arg[0] arg[1]', LABELLED string_arg[2],
+# BLOWING WHISTLE string_arg[3] AS IT GOES ("none" FOR SILENCE)
 {+live_button
-write "<form class=~livecontrol~><input type=~hidden~ name=~command~ value=~" string_arg[0] " " arg[1] "~/>"
+write "<form class=~livecontrol~ data-whistle=~" string_arg[3] "~><input type=~hidden~ name=~command~ value=~" string_arg[0] " " arg[1] "~/>"
 hidden
 write "<input type=~submit~ value=~" string_arg[2] "~></form>"
 }
 
 # THE SAME, BUT ASKING sc_text FIRST, FOR THE BUTTONS THAT CAN'T BE UNDONE
 {+live_confirm_button
-write "<form class=~livecontrol~ onsubmit=~return confirm(this.dataset.ask);~ data-ask=~" sc_text "~>"
+write "<form class=~livecontrol~ onsubmit=~return confirm(this.dataset.ask);~ data-ask=~" sc_text "~ data-whistle=~" string_arg[3] "~>"
 write "<input type=~hidden~ name=~command~ value=~" string_arg[0] " " arg[1] "~/>"
 hidden
 write "<input type=~submit~ value=~" string_arg[2] "~></form>"
@@ -6095,7 +6098,7 @@ write "function fresh() { document.querySelectorAll('form').forEach(function(f) 
 write "document.addEventListener('DOMContentLoaded', fresh); "
 write "window.addEventListener('pageshow', function(e) { if (e.persisted) fresh(); }); "
 write "document.addEventListener('submit', function(e) { var f = e.target; "
-write "if (f.jaclSent) { e.preventDefault(); return; } "
+write "if (f.jaclSent) { e.preventDefault(); e.jaclRepeat = true; return; } "
 write "f.jaclSent = true; f.classList.add('sending'); "
 write "var t = f.querySelector('input[name=ftoken]'); "
 write "if (!t) { t = document.createElement('input'); t.type = 'hidden'; t.name = 'ftoken'; f.appendChild(t); } "
@@ -6120,6 +6123,33 @@ write ": (base + half) / 60 + ':00 +' + Math.floor(over / 60) + ':' + two(over %
 write "else c.textContent = over < 0 ? (Math.floor((base + s) / 60) + 1) + String.fromCharCode(39) "
 write ": (base + half) / 60 + '+' + (Math.floor(over / 60) + 1) + String.fromCharCode(39); }); } "
 write "document.addEventListener('DOMContentLoaded', function() { tick(); setInterval(tick, 1000); }); })();</script>"
+
+# THE REFEREE'S WHISTLE FOR THE LIVE GAME BUTTONS: ONE BLAST FOR A KICK-OFF
+# OR A GOAL, TWO FOR HALF TIME, THREE (THE LAST LONG) FOR FULL TIME. IT'S
+# MADE ON THE SPOT WITH WEB AUDIO (A TONE AROUND 2.9 kHz WARBLED ~30 TIMES A
+# SECOND, LIKE THE PEA RATTLING, PLUS A LITTLE BREATH NOISE) SO THERE'S NO
+# SOUND FILE. IT HAS TO PLAY IN THE TAP ITSELF -- PHONES ONLY ALLOW SOUND
+# FROM A TAP -- SO THE FORM IS HELD BACK UNTIL THE WHISTLE HAS FINISHED.
+# A FORM WHOSE CONFIRM() WAS CANCELLED IS RELEASED FOR ANOTHER GO, WHICH
+# THE SEND-ONCE GUARD ABOVE WOULD OTHERWISE BLOCK.
+write "<script>(function() { var ac, BLASTS = { kickoff: [[0, 0.7]], goal: [[0, 0.5]], "
+write "halftime: [[0, 0.4], [0.55, 0.8]], fulltime: [[0, 0.35], [0.5, 0.35], [1, 1.1]] }; "
+write "function blast(t, len) { var o = ac.createOscillator(), lfo = ac.createOscillator(), dep = ac.createGain(), g = ac.createGain(); "
+write "o.frequency.value = 2900; lfo.frequency.value = 31; dep.gain.value = 170; lfo.connect(dep); dep.connect(o.frequency); "
+write "var n = ac.createBufferSource(), b = ac.createBuffer(1, ac.sampleRate * len, ac.sampleRate), d = b.getChannelData(0); "
+write "for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; "
+write "var bp = ac.createBiquadFilter(), ng = ac.createGain(); n.buffer = b; bp.type = 'bandpass'; bp.frequency.value = 2900; bp.Q.value = 4; ng.gain.value = 0.25; "
+write "n.connect(bp); bp.connect(ng); ng.connect(g); o.connect(g); g.connect(ac.destination); "
+write "g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.3, t + 0.03); "
+write "g.gain.setValueAtTime(0.3, t + len - 0.06); g.gain.linearRampToValueAtTime(0, t + len); "
+write "[o, lfo, n].forEach(function(x) { x.start(t); x.stop(t + len); }); } "
+write "function whistle(kind) { var p = BLASTS[kind]; if (!p) return 0; "
+write "try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (x) { return 0; } "
+write "var t = ac.currentTime + 0.02, end = 0; p.forEach(function(s) { blast(t + s[0], s[1]); end = s[0] + s[1]; }); return end; } "
+write "document.addEventListener('submit', function(e) { var f = e.target; "
+write "if (e.defaultPrevented) { if (!e.jaclRepeat) { f.jaclSent = false; f.classList.remove('sending'); } return; } "
+write "var ms = whistle(f.dataset.whistle) * 1000; if (!ms) return; "
+write "e.preventDefault(); setTimeout(function() { HTMLFormElement.prototype.submit.call(f); }, ms + 100); }); })();</script>"
 
 ifstring google_client_id = ""
    return
