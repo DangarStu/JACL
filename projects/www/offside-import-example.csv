@@ -1,7 +1,7 @@
-Team,Player,Position,Number,Gender,Hidden
-Northside Rovers,Alex Chen,Goalkeeper,1,Male,
-Northside Rovers,Sam Taylor,Defender,4,Female,
-Northside Rovers,Jordan Lee,Midfielder,8,,yes
-Southside United,Priya Patel,Forward,9,Female,
-Southside United,Chris Morgan,Missionary,12,Male,
-Harbour City,,,,,
+Team,Player,Position,Number,Gender,Hidden,Age
+Northside Rovers,Alex Chen,Goalkeeper,1,Male,,34
+Northside Rovers,Sam Taylor,Defender,4,Female,,
+Northside Rovers,Jordan Lee,Midfielder,8,,yes,16
+Southside United,Priya Patel,Forward,9,Female,,27
+Southside United,Chris Morgan,Missionary,12,Male,,41
+Harbour City,,,,,,

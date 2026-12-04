@@ -14,7 +14,9 @@
 #   offside-teams.csv          id, competition id, name
 #   offside-players.csv        id, team id, name, position, shirt number,
 #                              gender ("Female", "Male" or "-"), "Hidden"
-#                              if the name is withheld from the public, or "-"
+#                              if the name is withheld from the public, or "-",
+#                              age in years (0 = unknown; rows from before
+#                              ages were kept have no column 8)
 #   offside-goals.csv          id, competition id, fixture id, team id,
 #                              player id (0 = unknown), the match minute and
 #                              minutes of added time it was scored in (40
@@ -185,6 +187,14 @@ integer hide_name_p      0
 parameter hide_name      hide_name_p      0 1
 string row_hidden
 string player_hidden
+# A PLAYER'S AGE IN YEARS, 0 FOR UNKNOWN. row_age CARRIES THE STORED VALUE
+# THROUGH A REWRITE OF THE PLAYERS FILE; found_age IS THE ONE +find_player
+# READ, KEPT APART FROM THE SUBMITTED player_age_p
+integer player_age_p     0
+parameter age            player_age_p     0 99
+string row_age
+integer found_age
+integer imp_age
 string wh_first
 string wh_last
 integer wh_len
@@ -572,7 +582,8 @@ integer sc_do_away
 # IMPORTING TEAMS AND PLAYERS FROM A CSV FILE. THE BROWSER READS THE FILE
 # (www/offside-import.js) AND SENDS IT A BATCH AT A TIME WITH THE COMMAND
 # 'import rows', ONE ROW PER PARAMETER imp0..imp9, EACH ROW BEING
-# team|player|position|shirt|gender|hidden WITH "-" FOR ANYTHING BLANK.
+# team|player|position|shirt|gender|hidden|age WITH "-" FOR ANYTHING BLANK
+# (AND 0 FOR AN UNKNOWN AGE).
 # NOTHING IS UPLOADED: JACL DOESN'T ACCEPT FILE UPLOADS.
 constant IMPORT_BATCH    10
 parameter imp0           imp_0
@@ -1043,6 +1054,7 @@ setstring player_name_error   ""
 setstring position_data       ""
 setstring gender_data         ""
 set hide_name_p = 0
+set player_age_p = 0
 set half_length_p = 0
 set live_scorer_p = 0
 set jump_managers = false
@@ -1707,8 +1719,12 @@ update players
    if field_count > 6
       setstring row_hidden field[6]
    endif
+   setstring row_age "0"
+   if field_count > 7
+      setstring row_age field[7]
+   endif
    if found = false
-      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden
+      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden row_age
    endif
 endupdate
 }
@@ -1897,7 +1913,7 @@ else
 endif
 write "<summary>Import teams and players from a spreadsheet</summary>"
 write "<p class=~key~>Save the spreadsheet as a CSV file, one row per player, with the columns "
-write "<b>Team, Player, Position, Number, Gender, Hidden</b> in that order, or in any order "
+write "<b>Team, Player, Position, Number, Gender, Hidden, Age</b> in that order, or in any order "
 write "under a header row with those names. Only Team is needed: a row with no player just adds the team.</p>"
 write "<p class=~key~>Position is one of "
 set sc_scan = 0
@@ -1912,7 +1928,7 @@ while sc_scan < sc_limit
    write escaped
    set sc_scan + 1
 endwhile
-write ". Gender is Female, Male or blank. Put <i>yes</i> under Hidden to hide a player's name from the public. "
+write ". Gender is Female, Male or blank. Put <i>yes</i> under Hidden to hide a player's name from the public. Age is in years, or blank if unknown. "
 write "Teams are matched by name, and a player already in their team is skipped, so importing "
 write "a corrected file again only adds what's new. "
 write "<a href=~/www/offside-import-example.csv~ download>Example file</a></p>"
@@ -1998,13 +2014,16 @@ setstring imp_line %FORMS_string
 ifstring imp_line = ""
    return
 endif
-# THE SCRIPT SENDS EXACTLY SIX FIELDS, WITH ANY | IN THE TEXT REPLACED. A
+# THE SCRIPT SENDS EXACTLY SEVEN FIELDS (SIX FROM A PAGE LOADED BEFORE AGES), WITH ANY | IN THE TEXT REPLACED. A
 # ROW WITH MORE THAN imp_field HOLDS MAKES split ABORT THIS FUNCTION, SO THE
 # ROW IS COUNTED AS BAD FIRST AND ONLY UN-COUNTED ONCE IT HAS SPLIT CLEANLY.
 set imp_bad + 1
 set imp_fields = 0
 split imp_fields imp_line "|" imp_field
-if imp_fields != 6
+if imp_fields < 6
+   return
+endif
+if imp_fields > 7
    return
 endif
 ifstring imp_field[0] = "-"
@@ -2053,8 +2072,18 @@ setstring imp_hidden "-"
 ifstring imp_field[5] = "Hidden"
    setstring imp_hidden "Hidden"
 endif
+set imp_age = 0
+if imp_fields = 7
+   set imp_age = imp_field[6]
+endif
+if imp_age < 0
+   set imp_age = 0
+endif
+if imp_age > 99
+   set imp_age = 0
+endif
 setstring imp_shirt imp_field[3]
-append players imp_player_id imp_team imp_field[1] imp_position imp_shirt imp_gender imp_hidden
+append players imp_player_id imp_team imp_field[1] imp_position imp_shirt imp_gender imp_hidden imp_age
 set ex_team[ex_count] = imp_team
 setstring ex_name[ex_count] imp_field[1]
 set ex_count + 1
@@ -2196,8 +2225,12 @@ update players
    if field_count > 6
       setstring row_hidden field[6]
    endif
+   setstring row_age "0"
+   if field_count > 7
+      setstring row_age field[7]
+   endif
    if field[1] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden
+      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden row_age
    endif
 endupdate
 }
@@ -2244,7 +2277,7 @@ iterate players
    if field[1] = current_team
       if COUNT = 0
          write "<table class=~league~>"
-         write "<tr><th>No.</th><th class=~home~>Player</th><th>Position</th><th>Gender</th><th>Action</th></tr>"
+         write "<tr><th>No.</th><th class=~home~>Player</th><th>Position</th><th>Age</th><th>Gender</th><th>Action</th></tr>"
       endif
       setstring row_gender "-"
       if field_count > 5
@@ -2274,6 +2307,21 @@ iterate players
          endif
       endif
       write "<tr><td>" escaped2 "</td><td class=~home~>" escaped "</td><td>" escaped3 "</td><td>"
+      # A HIDDEN PLAYER'S AGE IS WITHHELD FROM THE PUBLIC ALONG WITH THEIR NAME
+      set found_age = 0
+      if field_count > 7
+         set found_age = field[7]
+      endif
+      if found_age > 0
+         ifstring row_hidden = "Hidden"
+            if sq_edit = true
+               write found_age
+            endif
+         else
+            write found_age
+         endif
+      endif
+      write "</td><td>"
       ifstring row_gender = "Female"
          write "F"
          set gender_f + 1
@@ -2322,6 +2370,8 @@ execute "+select<Position<position"
 setstring row_gender "-"
 execute "+gender_row"
 execute "+text<Shirt number<shirt<4"
+set found_age = 0
+execute "+age_row"
 setstring player_hidden "-"
 execute "+hidden_row"
 execute "+submit_row<Add player"
@@ -2524,6 +2574,17 @@ endwhile
 write "</select></div></div>"
 }
 
+# AN Age: ROW SHOWING found_age, BLANK WHEN IT'S 0 (UNKNOWN)
+{+age_row
+write "<div class=~row~><div class=~label~>Age:</div><div class=~input~>"
+write "<input type=~number~ name=~age~ min=~0~ max=~99~ value=~"
+if found_age > 0
+   write found_age
+endif
+write "~ class=~jaclform~ size=~4~/>"
+write "<div class=~hint~>Leave blank if you don't know it.</div></div></div>"
+}
+
 # A "Hide name from the public" CHECKBOX, TICKED IF player_hidden SAYS SO
 {+hidden_row
 write "<div class=~row~><div class=~label~></div><div class=~input~><label>"
@@ -2559,7 +2620,7 @@ grammar edit player $integer     >edit_player
 
 # FINDS PLAYER arg[0], LEAVING THEIR TEAM IN new_id AND THEIR COMPETITION IN
 # target_comp, AND THEIR DETAILS IN player_name_data, row_position,
-# shirt_data AND row_gender
+# shirt_data, row_gender, player_hidden AND found_age
 {+find_player
 set new_id = 0
 iterate players
@@ -2575,6 +2636,10 @@ iterate players
       setstring player_hidden "-"
       if field_count > 6
          setstring player_hidden field[6]
+      endif
+      set found_age = 0
+      if field_count > 7
+         set found_age = field[7]
       endif
    endif
 enditerate
@@ -2610,6 +2675,7 @@ endif
 escapestring escaped shirt_data
 write "<div class=~row~><div class=~label~>Shirt number:</div><div class=~input~>"
 write "<input type=~text~ name=~shirt~ value=~" escaped "~ class=~jaclform~ size=~4~ maxlength=~254~/></div></div>"
+execute "+age_row"
 execute "+submit_row<Save player"
 write "<input type=~hidden~ name=~command~ value=~save player " edit_id "~/>"
 hidden
@@ -2667,10 +2733,14 @@ update players
    if field_count > 6
       setstring row_hidden field[6]
    endif
+   setstring row_age "0"
+   if field_count > 7
+      setstring row_age field[7]
+   endif
    if field[0] = arg[0]
-      insert field[0] field[1] player_name_data row_position shirt_data row_gender player_hidden
+      insert field[0] field[1] player_name_data row_position shirt_data row_gender player_hidden player_age_p
    else
-      insert field[0] field[1] field[2] field[3] field[4] row_time row_hidden
+      insert field[0] field[1] field[2] field[3] field[4] row_time row_hidden row_age
    endif
 endupdate
 }
@@ -3269,7 +3339,7 @@ endif
 execute "+gender_value"
 execute "+next_player_id"
 execute "+hidden_value"
-append players new_id current_team player_name_data position_data shirt_data row_gender player_hidden
+append players new_id current_team player_name_data position_data shirt_data row_gender player_hidden player_age_p
 escapestring escaped player_name_data
 write "<p class=~notice~>" escaped " added to the squad.</p>"
 }
@@ -3312,8 +3382,12 @@ update players
    if field_count > 6
       setstring row_hidden field[6]
    endif
+   setstring row_age "0"
+   if field_count > 7
+      setstring row_age field[7]
+   endif
    if field[0] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden
+      insert field[0] field[1] field[2] field[3] field[4] row_gender row_hidden row_age
    endif
 endupdate
 }
