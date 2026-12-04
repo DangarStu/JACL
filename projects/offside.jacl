@@ -560,6 +560,8 @@ integer_array mt_ids     MAX_MANAGED
 integer mt_count
 integer mt_index
 integer sq_edit
+string_array mg_names    MAX_MANAGED
+integer mg_count
 integer show_actions
 # WHICH SIDES OF A FIXTURE THE VISITOR MAY ENTER SCORERS FOR (+scorer_rights)
 integer sc_do_home
@@ -2191,6 +2193,34 @@ execute "+team_editable<current_team"
 set sq_edit = allowed
 escapestring escaped current_team_name
 write "<h2>Squad: " escaped "</h2>"
+# WHO MANAGES THE TEAM IS PUBLIC, LIKE WHO RUNS THE COMPETITION, SO ITS
+# PLAYERS KNOW WHO TO ASK
+set mg_count = 0
+iterate managers
+   ifall field[1] = current_comp : field[2] = current_team : mg_count < MAX_MANAGED
+      setstring mg_names[mg_count] field[4]
+      set mg_count + 1
+   endif
+enditerate
+if mg_count > 0
+   write "<p class=~key~>Managed by "
+   set mt_index = 0
+   while mt_index < mg_count
+      if mt_index > 0
+         set INDEX = mg_count
+         set INDEX - 1
+         if mt_index = INDEX
+            write " and "
+         else
+            write ", "
+         endif
+      endif
+      escapestring escaped mg_names[mt_index]
+      write escaped
+      set mt_index + 1
+   endwhile
+   write ".</p>"
+endif
 set COUNT = 0
 set gender_f = 0
 set gender_m = 0
