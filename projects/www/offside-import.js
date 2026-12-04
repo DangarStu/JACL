@@ -6,8 +6,8 @@
  * JACL doesn't accept file uploads, so the file is read and checked here in
  * the browser and its rows are sent to the game as ordinary parameters, a
  * batch at a time, with the command "import rows". Each row goes as
- *   team|player|position|shirt|gender|hidden
- * with "-" for anything blank; the game re-checks everything it is sent.
+ *   team|player|position|shirt|gender|hidden|age
+ * with "-" for anything blank (0 for an unknown age); the game re-checks everything it is sent.
  */
 (function () {
   var box = document.getElementById('importbox');
@@ -79,11 +79,12 @@
     position: ['position', 'pos'],
     shirt: ['number', 'shirt', 'shirt number', 'no', 'no.', '#'],
     gender: ['gender', 'sex'],
-    hidden: ['hidden', 'hide', 'hide name']
+    hidden: ['hidden', 'hide', 'hide name'],
+    age: ['age']
   };
 
   function columns(head) {
-    var cols = { team: 0, player: 1, position: 2, shirt: 3, gender: 4, hidden: 5 };
+    var cols = { team: 0, player: 1, position: 2, shirt: 3, gender: 4, hidden: 5, age: 6 };
     var lower = head.map(function (h) { return h.trim().toLowerCase(); });
     if (!lower.some(function (h) { return h.indexOf('team') === 0; })) return { cols: cols, header: false };
     cols = {};
@@ -127,6 +128,14 @@
     return ['yes', 'y', 'true', '1', 'x', 'hidden', 'hide'].indexOf(h.toLowerCase()) != -1 ? 'Hidden' : '-';
   }
 
+  // WHOLE YEARS, 0 (UNKNOWN) FOR BLANK OR ANYTHING ELSE
+  function age(a, warn) {
+    if (!a || a == '-') return '0';
+    if (/^\d{1,2}$/.test(a)) return String(parseInt(a, 10));
+    warn('age "' + a + '" isn\'t a number of years, so it will be left unknown');
+    return '0';
+  }
+
   function check(table) {
     var warnings = [], teams = {}, order = [], players = 0, out = [];
     if (!table.length) return { rows: out, warnings: ['The file is empty.'], teams: order, players: 0 };
@@ -148,7 +157,7 @@
       var shirt = get('shirt');
       if (shirt.length > 4) { warn('shirt number "' + shirt + '" is too long, so it will be left blank'); shirt = ''; }
       var row = [team, player || '-', position(get('position'), warn), shirt || '-',
-                 gender(get('gender'), warn), hidden(get('hidden'))];
+                 gender(get('gender'), warn), hidden(get('hidden')), age(get('age'), warn)];
       if (player) { teams[key].players++; players++; }
       out.push(row.join('|'));
     });
