@@ -560,6 +560,8 @@ integer_array mt_ids     MAX_MANAGED
 integer mt_count
 integer mt_index
 integer sq_edit
+# SET BY THE TEAMS TAB'S Managers LINK: THE SQUAD PAGE SCROLLS TO ITS MANAGERS
+integer jump_managers    0
 string_array mg_names    MAX_MANAGED
 integer mg_count
 integer show_actions
@@ -1043,6 +1045,7 @@ setstring gender_data         ""
 set hide_name_p = 0
 set half_length_p = 0
 set live_scorer_p = 0
+set jump_managers = false
 setstring keep_command        ""
 setstring home_scorers_data   ""
 setstring away_scorers_data   ""
@@ -1779,6 +1782,9 @@ else
       hyperlinkNE "Squad" action
       if can_edit = true
          write " &middot; "
+         setstring action "managers " t_id[INDEX]
+         hyperlinkNE "Managers" action
+         write " &middot; "
          setstring action "confirm delete team " t_id[INDEX]
          hyperlinkNE "Delete" action
       endif
@@ -2098,6 +2104,15 @@ endwhile
 }
 
 grammar squad $integer     >squad
+grammar managers $integer     >squad_managers
+
+# THE SQUAD, SCROLLED DOWN TO WHO MANAGES IT
+{+squad_managers
+execute "+squad"
+if current_team = $integer
+   set jump_managers = true
+endif
+}
 
 {+squad
 set found = false
@@ -2323,7 +2338,7 @@ endif
 # INVITE IS A MANAGER WHO HASN'T ACCEPTED YET.
 {+team_managers
 escapestring escaped current_team_name
-write "<div class=~addway~><h4>Managers of " escaped "</h4>"
+write "<div class=~addway~ id=~managers~><h4>Managers of " escaped "</h4>"
 write "<p class=~key~>A team manager can add, change and remove this team's "
 write "players and say who scored its goals, but can't change anything else.</p>"
 set COUNT = 0
@@ -2389,6 +2404,9 @@ execute "+submit_row<Create manager invite link"
 write "<input type=~hidden~ name=~command~ value=~create team invite~/>"
 hidden
 write "</form></div>"
+if jump_managers = true
+   write "<script>document.getElementById('managers').scrollIntoView();</script>"
+endif
 }
 
 grammar create team invite     >create_team_invite
