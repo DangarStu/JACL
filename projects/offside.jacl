@@ -6545,13 +6545,17 @@ endupdate
 # 3s SHOW WHATEVER IS THERE (THE FRAME NEVER LOADS ON AN ORIGIN GOOGLE
 # HASN'T AUTHORISED, SUCH AS A LOCAL TEST SERVER). A SIGNED-IN VISITOR SEES
 # PLAIN TEXT THERE, SO NOTHING WAITS.
-{+local_header
-# ADD TO HOME SCREEN: THE MANIFEST AND ICONS (images/offside-icon.svg IS THE
-# SOURCE; THE PNGS ARE MADE FROM IT WITH rsvg-convert, THE MASKABLE ONE WITH
-# THE "O" SHRUNK TO FIT ANDROID'S CIRCLE). THESE LINKS COME AFTER THE
-# LIBRARY'S favicon.ico ONE, SO THEY WIN.
-write "<link rel=~manifest~ href=~/images/offside.webmanifest~>"
+# THE BROWSER TAB'S ICON, IN PLACE OF JACL'S (SEE webapp.library)
+{+local_favicon
 write "<link rel=~icon~ href=~/images/offside-favicon.png~ type=~image/png~>"
+}
+
+{+local_header
+# ADD TO HOME SCREEN: THE MANIFEST AND ICONS. THE PNGS ARE A FOOTBALL ON
+# GREEN, SHRUNK FROM 1254px ARTWORK WITH sips. THE BALL FILLS ABOUT 77% OF
+# THE WIDTH, INSIDE ANDROID'S CIRCLE, SO THE MASKABLE ONE IS THE 512 AS IS;
+# THE 32px TAB ICON IS CROPPED IN CLOSER SO THE BALL READS AT THAT SIZE.
+write "<link rel=~manifest~ href=~/images/offside.webmanifest~>"
 write "<link rel=~apple-touch-icon~ href=~/images/offside-apple-touch.png~>"
 write "<meta name=~theme-color~ content=~#2e5e2e~>"
 write "<meta name=~apple-mobile-web-app-title~ content=~OFFSIDE~>"

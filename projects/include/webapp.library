@@ -37,10 +37,14 @@ write "<title>" game_title "</title>"
 execute "+styles"
 call "+user_styles"
 
-# NO PROGRAM EVER DEFINED favicon_image, SO THE OLD ifstring COMPARED THE
-# LITERAL WORD AND EMITTED href="favicon_image". A PROGRAM WANTING ITS OWN
-# ICON CAN ADD A LATER <link rel="icon"> IN +local_header; THE LAST ONE WINS.
-write "<link rel=~icon~ href=~/images/favicon.ico~ type=~image/x-icon~>"
+# A PROGRAM WITH ITS OWN ICON DEFINES +local_favicon TO WRITE ITS
+# <link rel="icon">, AND THEN JACL'S ISN'T WRITTEN AT ALL. (ADDING A SECOND,
+# LATER LINK ISN'T ENOUGH: CHROME TAKES THE LAST BUT SAFARI CAN TAKE THE
+# FIRST.)
+ifexecute "+local_favicon"
+else
+   write "<link rel=~icon~ href=~/images/favicon.ico~ type=~image/x-icon~>"
+endif
 print:
    <script>^
 	if (window.matchMedia("(max-width: 767px)").matches) {
