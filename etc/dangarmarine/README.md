@@ -41,6 +41,19 @@ The app was called BASTRD and served from bastrd.dangarmarine.com.au until
 it was renamed. That name's DNS record, sites and certificate have been
 removed.
 
+## Deploying OFFSIDE
+
+`deploy-offside.sh` pulls master into the VM's checkout and runs `configure`
+and `make apache`, leaving the live data alone. It's installed as
+`/usr/local/sbin/deploy-offside`, root-owned, and a sudoers rule lets the
+stuart account run just that without a password:
+
+    ssh dmsyd1 'sudo -n /usr/local/sbin/deploy-offside'
+
+The installed copy isn't run from the checkout on purpose (anything that could
+change it would get root). After changing the script, reinstall it from a
+checkout on the VM; the script's header has the command.
+
 ## Backups
 
 OFFSIDE's data is only the `offside-*.csv` files in
