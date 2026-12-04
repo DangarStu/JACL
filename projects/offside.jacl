@@ -31,8 +31,11 @@
 #                              time (unixtime), Google account id, their
 #                              name, what they did ("entered the result ...")
 #   offside-organisers.csv     id, competition id, Google account id, name
+#   offside-managers.csv       id, competition id, team id, Google account
+#                              id, name (see TEAM MANAGERS)
 #   offside-invites.csv        id, code, competition id, expiry (unixtime),
-#                              name
+#                              name, then the team id for an invite to manage
+#                              a team (0, or no column, for an organiser)
 #   offside-admins.csv         Google account id, name (maintained by hand)
 #
 # PERMISSIONS: anyone can view everything. Signing in with Google lets you
@@ -544,6 +547,23 @@ integer invite_days
 integer now_time
 integer invite_count
 parameter invite         invite_data
+integer invite_team
+string invite_team_name
+
+# TEAM MANAGERS: SOMEONE AN ORGANISER INVITES TO LOOK AFTER ONE TEAM. THEY
+# CAN ADD, CHANGE AND REMOVE THAT TEAM'S PLAYERS AND SAY WHO SCORED ITS
+# GOALS, AND NOTHING ELSE: NOT ITS RESULTS, FIXTURES OR OTHER TEAMS. THEY
+# ARRIVE BY AN INVITE LINK LIKE AN ORGANISER'S, WHOSE ROW CARRIES THE TEAM.
+# mt_ids HOLDS THE TEAMS THE VISITOR MANAGES IN THE CURRENT COMPETITION.
+constant MAX_MANAGED     10
+integer_array mt_ids     MAX_MANAGED
+integer mt_count
+integer mt_index
+integer sq_edit
+integer show_actions
+# WHICH SIDES OF A FIXTURE THE VISITOR MAY ENTER SCORERS FOR (+scorer_rights)
+integer sc_do_home
+integer sc_do_away
 
 # IMPORTING TEAMS AND PLAYERS FROM A CSV FILE. THE BROWSER READS THE FILE
 # (www/offside-import.js) AND SENDS IT A BATCH AT A TIME WITH THE COMMAND
@@ -725,6 +745,75 @@ if current_comp != 0
    execute "+comp_editable<current_comp"
    set can_edit = allowed
 endif
+execute "+load_my_teams<current_comp"
+}
+
+# THE TEAMS IN COMPETITION arg[0] THE SIGNED-IN PERSON MANAGES, INTO mt_ids
+{+load_my_teams
+set mt_count = 0
+if google_signed_in = false
+   return
+endif
+iterate managers
+   ifall field[1] = arg[0] : mt_count < MAX_MANAGED
+      ifstring field[3] = google_sub
+         set mt_ids[mt_count] = field[2]
+         set mt_count + 1
+      endif
+   endif
+enditerate
+}
+
+# SETS allowed TO WHETHER THE VISITOR MAY CHANGE TEAM arg[0]'S PLAYERS AND
+# SCORERS: ANYONE WHO CAN CHANGE ITS COMPETITION, OR ONE OF ITS MANAGERS.
+# LEAVES THE TEAM'S COMPETITION IN target_comp (0 IF THERE'S NO SUCH TEAM).
+{+team_editable
+set allowed = false
+set target_comp = 0
+iterate teams
+   if field[0] = arg[0]
+      set target_comp = field[1]
+   endif
+enditerate
+if target_comp = 0
+   return
+endif
+execute "+comp_editable<target_comp"
+if allowed = true
+   return
+endif
+if google_signed_in = false
+   return
+endif
+iterate managers
+   ifall field[1] = target_comp : field[2] = arg[0]
+      ifstring field[3] = google_sub
+         set allowed = true
+      endif
+   endif
+enditerate
+}
+
+# WHICH SIDES OF THE FIXTURE +find_fixture LAST FOUND THE VISITOR MAY ENTER
+# SCORERS FOR, IN sc_do_home AND sc_do_away: BOTH FOR AN ORGANISER, ONLY
+# THEIR OWN TEAM'S FOR A MANAGER. allowed IS WHETHER THERE'S EITHER.
+{+scorer_rights
+set sc_do_home = false
+set sc_do_away = false
+execute "+comp_editable<target_comp"
+if allowed = true
+   set sc_do_home = true
+   set sc_do_away = true
+   return
+endif
+execute "+team_editable<game_home"
+set sc_do_home = allowed
+execute "+team_editable<game_away"
+set sc_do_away = allowed
+set allowed = sc_do_home
+if sc_do_away = true
+   set allowed = true
+endif
 }
 
 # SETS allowed TO WHETHER THE VISITOR IS COMPETITION arg[0]'S OWNER OR AN
@@ -804,6 +893,24 @@ endif
 }
 
 {+view_only_note
+ifall can_edit = false : mt_count > 0
+   write "<p class=~key~>You manage "
+   set mt_index = 0
+   while mt_index < mt_count
+      if mt_index > 0
+         write ", "
+      endif
+      set sc_team = mt_ids[mt_index]
+      execute "+team_label<sc_team"
+      escapestring escaped team_label
+      write "<b>" escaped "</b>"
+      set mt_index + 1
+   endwhile
+   write ": change its players from its <b>Squad</b> on the <b>Teams</b> tab, and say "
+   write "who scored its goals with <b>Scorers</b> on <b>Fixtures &amp; results</b>. "
+   write "Everything else is up to the competition's organisers.</p>"
+   return
+endif
 if can_edit = false
    write "<p class=~key~>View only. "
    if google_signed_in = false
@@ -1245,7 +1352,7 @@ write "cur.className = 'tab'; cur.textContent = ''; cur.appendChild(link); "
 write "want.className = 'selectedtab'; want.textContent = a.textContent; })();</script>"
 }
 
-# THE COMPETITIONS THE SIGNED-IN PERSON ORGANISES, INTO my_comps
+# THE COMPETITIONS THE SIGNED-IN PERSON ORGANISES OR MANAGES A TEAM IN, INTO my_comps
 {+load_my_comps
 set my_count = 0
 if google_signed_in = false
@@ -1253,6 +1360,14 @@ if google_signed_in = false
 endif
 iterate organisers
    ifstring field[2] = google_sub
+      if my_count < MAX_MINE
+         set my_comps[my_count] = field[1]
+         set my_count + 1
+      endif
+   endif
+enditerate
+iterate managers
+   ifstring field[3] = google_sub
       if my_count < MAX_MINE
          set my_comps[my_count] = field[1]
          set my_count + 1
@@ -1495,6 +1610,8 @@ if allowed = false
    return
 endif
 execute "+purge_organisers<new_id"
+set dr_t = -1
+execute "+purge_managers<dr_t<new_id"
 execute "+purge_invites<new_id"
 execute "+load_teams<new_id"
 execute "+purge_players"
@@ -2034,6 +2151,9 @@ endif
 set new_id = $integer
 execute "+purge_team<new_id"
 execute "+purge_squad<new_id"
+set dr_t = 0
+execute "+purge_managers<new_id<dr_t"
+execute "+purge_team_invites<new_id"
 if current_team = new_id
    set current_team = 0
    setstring current_team_name ""
@@ -2066,6 +2186,9 @@ endupdate
 }
 
 {+display_squad
+# ITS ORGANISERS AND MANAGERS CAN CHANGE THE SQUAD AND SEE HIDDEN NAMES
+execute "+team_editable<current_team"
+set sq_edit = allowed
 escapestring escaped current_team_name
 write "<h2>Squad: " escaped "</h2>"
 set COUNT = 0
@@ -2090,7 +2213,7 @@ iterate players
          setstring row_hidden field[6]
       endif
       ifstring row_hidden = "Hidden"
-         if can_edit = true
+         if sq_edit = true
             setstring escaped escaped " <span class=~withheld~>(hidden from the public)</span>"
          else
             # FIRST AND LAST LETTERS ONLY (substring IS AN OPCODE, SO IT'S
@@ -2118,7 +2241,7 @@ iterate players
          endif
       endif
       write "</td><td>"
-      if can_edit = true
+      if sq_edit = true
          setstring action "edit player " field[0]
          hyperlinkNE "Edit" action
          write " &middot; "
@@ -2144,7 +2267,7 @@ else
    write ".</p>"
 endif
 
-if can_edit = false
+if sq_edit = false
    return
 endif
 write "<h3>Add a player</h3>"
@@ -2160,6 +2283,160 @@ execute "+submit_row<Add player"
 write "<input type=~hidden~ name=~command~ value=~add player~/>"
 hidden
 write "</form>"
+if can_edit = true
+   execute "+team_managers"
+endif
+}
+
+# THE CURRENT TEAM'S MANAGERS AND OPEN INVITES TO MANAGE IT, WITH THE FORM
+# TO INVITE ANOTHER. FOR ITS ORGANISERS. ONE LIST, AS FOR ORGANISERS: AN
+# INVITE IS A MANAGER WHO HASN'T ACCEPTED YET.
+{+team_managers
+escapestring escaped current_team_name
+write "<div class=~addway~><h4>Managers of " escaped "</h4>"
+write "<p class=~key~>A team manager can add, change and remove this team's "
+write "players and say who scored its goals, but can't change anything else.</p>"
+set COUNT = 0
+iterate managers
+   ifall field[1] = current_comp : field[2] = current_team
+      if COUNT = 0
+         write "<table class=~league~><tr><th class=~home~>Name</th><th class=~home~>Status</th><th>Action</th></tr>"
+      endif
+      escapestring escaped field[4]
+      write "<tr><td class=~home~>" escaped "</td><td class=~home~>Manager</td><td>"
+      setstring action "confirm delete manager " field[0]
+      hyperlinkNE "Remove" action
+      write "</td></tr>"
+      set COUNT + 1
+   endif
+enditerate
+set now_time = unixtime
+set invite_count = 0
+iterate invites
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
+   ifall field[2] = current_comp : invite_team = current_team : field[3] > now_time
+      if COUNT = 0
+         write "<table class=~league~><tr><th class=~home~>Name</th><th class=~home~>Status</th><th>Action</th></tr>"
+      endif
+      escapestring escaped field[4]
+      set invite_days = field[3]
+      set invite_days - now_time
+      set invite_days + 86399
+      set invite_days / 86400
+      write "<tr><td class=~home~>" escaped "</td><td class=~home~>Invited &middot; "
+      write "<input class=~invitelink~ readonly size=~26~ value=~?invite=" field[1] "~> "
+      write "<button type=~button~ onclick=~navigator.clipboard.writeText(this.previousElementSibling.value); this.textContent = 'Copied';~>Copy</button>"
+      write " <span class=~expires~>link works once, expires in " invite_days " day"
+      if invite_days != 1
+         write "s"
+      endif
+      write "</span></td><td>"
+      setstring action "confirm delete invite " field[0]
+      hyperlinkNE "Cancel" action
+      write "</td></tr>"
+      set COUNT + 1
+      set invite_count + 1
+   endif
+enditerate
+if COUNT != 0
+   write "</table>"
+else
+   write "<p>No managers yet.</p>"
+endif
+if invite_count != 0
+   write "<script>document.querySelectorAll('input.invitelink').forEach(function(i) { "
+   write "if (i.value.charAt(0) == '?') i.value = location.origin + location.pathname + i.value; });</script>"
+endif
+write "<p class=~key~>Enter their name and create a link, then send it to them. "
+write "When they open it and sign in with Google, they become this team's "
+write "manager. Each link works once and expires after 7 days.</p>"
+write "<form>"
+execute "+text<Their name<invite_name<30"
+execute "+submit_row<Create manager invite link"
+write "<input type=~hidden~ name=~command~ value=~create team invite~/>"
+hidden
+write "</form></div>"
+}
+
+grammar create team invite     >create_team_invite
+
+{+create_team_invite
+if current_team = 0
+   return
+endif
+if can_edit = false
+   execute "+deny"
+   return
+endif
+set invite_team = current_team
+execute "+make_invite"
+}
+
+grammar confirm delete manager $integer     >confirm_delete_manager
+
+{+confirm_delete_manager
+set delete_id = $integer
+set target_comp = 0
+iterate managers
+   if field[0] = delete_id
+      set target_comp = field[1]
+      escapestring escaped field[4]
+   endif
+enditerate
+execute "+comp_editable<target_comp"
+if allowed = false
+   execute "+deny"
+   return
+endif
+write "<div class=~confirm~><p>Stop <b>" escaped "</b> managing this team?</p>"
+execute "+confirm_form<manager<delete_id"
+}
+
+grammar delete manager $integer     >delete_manager
+
+{+delete_manager
+set delete_id = $integer
+execute "+token_ok<manager<delete_id"
+if allowed = false
+   return
+endif
+set target_comp = 0
+iterate managers
+   if field[0] = delete_id
+      set target_comp = field[1]
+   endif
+enditerate
+execute "+comp_editable<target_comp"
+if allowed = false
+   execute "+deny"
+   return
+endif
+update managers
+   if field[0] != delete_id
+      insert field[0] field[1] field[2] field[3] field[4]
+   endif
+endupdate
+write "<p class=~notice~>Manager removed.</p>"
+execute "+refresh_permissions"
+}
+
+# DROPS TEAM arg[0]'S MANAGERS (arg[1] = 0) OR ALL OF COMPETITION arg[1]'S
+{+purge_managers
+update managers
+   set found = false
+   if field[2] = arg[0]
+      set found = true
+   endif
+   ifall arg[1] != 0 : field[1] = arg[1]
+      set found = true
+   endif
+   if found = false
+      insert field[0] field[1] field[2] field[3] field[4]
+   endif
+endupdate
 }
 
 # A Gender: ROW FOR A PLAYER FORM, SELECTING row_gender ("Female", "Male" OR
@@ -2208,7 +2485,7 @@ ifstring player_hidden = "Hidden"
 endif
 write "> Hide name from the public</label>"
 write "<div class=~hint~>Everyone else sees just the first and last letters, like S…a. "
-write "Organisers still see the full name.</div></div></div>"
+write "Organisers and the team's managers still see the full name.</div></div></div>"
 }
 
 # THE SUBMITTED CHECKBOX AS WHAT'S STORED, IN player_hidden
@@ -2267,7 +2544,7 @@ execute "+find_player<edit_id"
 if target_comp = 0
    return
 endif
-execute "+comp_editable<target_comp"
+execute "+team_editable<new_id"
 if allowed = false
    execute "+deny"
    return
@@ -2307,7 +2584,7 @@ execute "+find_player<edit_id"
 if target_comp = 0
    return
 endif
-execute "+comp_editable<target_comp"
+execute "+team_editable<new_id"
 if allowed = false
    execute "+deny"
    return
@@ -2521,7 +2798,7 @@ execute "+find_fixture<edit_id"
 if target_comp = 0
    return
 endif
-execute "+comp_editable<target_comp"
+execute "+scorer_rights"
 if allowed = false
    execute "+deny"
    return
@@ -2543,6 +2820,17 @@ set sc_total + game_ag
 if sc_total = 0
    return
 endif
+execute "+scorer_rights"
+set sc_total = 0
+if sc_do_home = true
+   set sc_total + game_hg
+endif
+if sc_do_away = true
+   set sc_total + game_ag
+endif
+if sc_total = 0
+   return
+endif
 execute "+load_comp_goals<target_comp"
 set sc_fixture = arg[0]
 write "<div class=~scoreform~><p><b>Who scored?</b> &middot; "
@@ -2551,14 +2839,14 @@ write "</p><p class=~key~>Optional. Leave a goal as Unknown if no one's sure.</p
 write "<form class=~scorersform~ onsubmit=~"
 write "this.home_scorers.value = Array.from(this.querySelectorAll('select.sch')).map(s => s.value).join(','); "
 write "this.away_scorers.value = Array.from(this.querySelectorAll('select.sca')).map(s => s.value).join(',');~>"
-if game_hg > 0
+ifall game_hg > 0 : sc_do_home = true
    execute "+team_label<game_home"
    escapestring escaped team_label
    write "<p class=~scoringteam~>" escaped "</p>"
    setstring sc_text "sch"
    execute "+scorer_selects<game_home<game_hg"
 endif
-if game_ag > 0
+ifall game_ag > 0 : sc_do_away = true
    execute "+team_label<game_away"
    escapestring escaped team_label
    write "<p class=~scoringteam~>" escaped "</p>"
@@ -2626,7 +2914,7 @@ execute "+find_fixture<edit_id"
 if target_comp = 0
    return
 endif
-execute "+comp_editable<target_comp"
+execute "+scorer_rights"
 if allowed = false
    execute "+deny"
    return
@@ -2638,14 +2926,23 @@ endif
 set sc_fixture = edit_id
 # THE OLD ROWS, SO A GOAL KEEPS ITS TIME WHEN ITS SCORER CHANGES
 execute "+load_comp_goals<target_comp"
-set game_team = 0
-execute "+purge_fixture_goals<edit_id<game_team"
+# A TEAM MANAGER ONLY REPLACES THEIR OWN SIDE'S SCORERS
+if sc_do_home = true
+   execute "+purge_fixture_goals<edit_id<game_home"
+endif
+if sc_do_away = true
+   execute "+purge_fixture_goals<edit_id<game_away"
+endif
 execute "+next_goal_id"
 set sc_total = 0
-setstring sc_text home_scorers_data
-execute "+save_side<game_home<game_hg"
-setstring sc_text away_scorers_data
-execute "+save_side<game_away<game_ag"
+if sc_do_home = true
+   setstring sc_text home_scorers_data
+   execute "+save_side<game_home<game_hg"
+endif
+if sc_do_away = true
+   setstring sc_text away_scorers_data
+   execute "+save_side<game_away<game_ag"
+endif
 write "<p class=~notice~>Scorers saved for "
 execute "+load_teams<target_comp"
 execute "+write_match"
@@ -2903,7 +3200,8 @@ if current_team = 0
    return
 endif
 # current_team IS ONLY EVER SET TO A TEAM IN THE CURRENT COMPETITION
-if can_edit = false
+execute "+team_editable<current_team"
+if allowed = false
    execute "+deny"
    return
 endif
@@ -2943,13 +3241,7 @@ iterate players
       set new_id = field[1]
    endif
 enditerate
-set target_comp = 0
-iterate teams
-   if field[0] = new_id
-      set target_comp = field[1]
-   endif
-enditerate
-execute "+comp_editable<target_comp"
+execute "+team_editable<new_id"
 if allowed = false
    execute "+deny"
    return
@@ -3080,9 +3372,14 @@ execute "+draw_form"
 }
 
 {+game_table_head
+# ORGANISERS, AND TEAM MANAGERS FOR THEIR SCORERS, GET AN ACTION COLUMN
+set show_actions = can_edit
+if mt_count > 0
+   set show_actions = true
+endif
 write "<table class=~league games~>"
 write "<tr><th class=~home~>Date</th><th class=~home~>Time</th><th class=~home~>Home</th><th></th><th class=~home~>Away</th>"
-if can_edit = true
+if show_actions = true
    write "<th>Action</th>"
 endif
 write "</tr>"
@@ -3190,8 +3487,37 @@ if can_edit = true
    setstring action "confirm delete fixture " g_id[game_pos]
    hyperlinkNE "Delete" action
    write "</td>"
+else
+   if show_actions = true
+      write "<td>"
+      execute "+manager_actions"
+      write "</td>"
+   endif
 endif
 write "</tr>"
+}
+
+# A TEAM MANAGER'S ONLY ACTION ON A FIXTURE: SCORERS, FOR A RESULT IN WHICH
+# A TEAM THEY MANAGE SCORED. game_pos IS THE ROW.
+{+manager_actions
+if g_st[game_pos] = GAME_FORFEIT
+   return
+endif
+set found = false
+set mt_index = 0
+while mt_index < mt_count
+   ifall mt_ids[mt_index] = g_home[game_pos] : g_hg[game_pos] > 0
+      set found = true
+   endif
+   ifall mt_ids[mt_index] = g_away[game_pos] : g_ag[game_pos] > 0
+      set found = true
+   endif
+   set mt_index + 1
+endwhile
+if found = true
+   setstring action "scorers " g_id[game_pos]
+   hyperlinkNE "Scorers" action
+endif
 }
 
 # LOADS competition arg[0]'S FIXTURES INTO THE g_* ARRAYS IN DATE AND
@@ -5110,14 +5436,24 @@ enditerate
 set new_id + 1
 }
 
-# THE SIGNED-IN PERSON'S NAME AS AN ORGANISER OF COMPETITION arg[0], OR AS
-# A SITE ADMIN, IN editor_name
+# THE SIGNED-IN PERSON'S NAME AS AN ORGANISER OF COMPETITION arg[0], ONE OF
+# ITS TEAM MANAGERS, OR A SITE ADMIN, IN editor_name
 {+editor_name
 setstring editor_name ""
 iterate organisers
    if field[1] = arg[0]
       ifstring field[2] = google_sub
          setstring editor_name field[3]
+      endif
+   endif
+enditerate
+ifstring editor_name != ""
+   return
+endif
+iterate managers
+   if field[1] = arg[0]
+      ifstring field[3] = google_sub
+         setstring editor_name field[4]
       endif
    endif
 enditerate
@@ -5629,13 +5965,7 @@ iterate players
       escapestring escaped field[2]
    endif
 enditerate
-set target_comp = 0
-iterate teams
-   if field[0] = new_id
-      set target_comp = field[1]
-   endif
-enditerate
-execute "+comp_editable<target_comp"
+execute "+team_editable<new_id"
 if allowed = false
    execute "+deny"
    return
@@ -5688,7 +6018,7 @@ set COUNT = 0
 iterate organisers
    if field[1] = current_comp
       if COUNT = 0
-         execute "+organiser_table_head"
+         write "<table class=~league~><tr><th class=~home~>Name</th><th class=~home~>Status</th><th>Action</th></tr>"
       endif
       escapestring escaped field[3]
       escapestring escaped2 field[2]
@@ -5703,10 +6033,14 @@ enditerate
 set now_time = unixtime
 set invite_count = 0
 iterate invites
-   if field[2] = current_comp
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
+   ifall field[2] = current_comp : invite_team = 0
       if field[3] > now_time
          if COUNT = 0
-            execute "+organiser_table_head"
+            write "<table class=~league~><tr><th class=~home~>Name</th><th class=~home~>Status</th><th>Action</th></tr>"
          endif
          escapestring escaped field[4]
          set invite_days = field[3]
@@ -5776,11 +6110,6 @@ hidden
 write "</form>"
 write "</details>"
 write "</div>"
-}
-
-{+organiser_table_head
-write "<table class=~league~>"
-write "<tr><th class=~home~>Name</th><th class=~home~>Status</th><th>Action</th></tr>"
 }
 
 {+next_organiser_id
@@ -5891,6 +6220,13 @@ if can_manage = false
    execute "+deny_manage"
    return
 endif
+set invite_team = 0
+execute "+make_invite"
+}
+
+# ADDS AN INVITE LINK FOR invite_name_data TO HELP RUN THE CURRENT
+# COMPETITION, OR TO MANAGE TEAM invite_team IF THAT ISN'T 0
+{+make_invite
 ifstring invite_name_data = ""
    setstring invite_name_error "Please enter the name of the person you're inviting."
    set errors + 1
@@ -5920,10 +6256,16 @@ set invite_expires = unixtime
 set invite_days = INVITE_DAYS
 set invite_days * 86400
 set invite_expires + invite_days
-append invites new_id invite_code current_comp invite_expires invite_name_data
+append invites new_id invite_code current_comp invite_expires invite_name_data invite_team
 escapestring escaped invite_name_data
 write "<p class=~notice~>Invite link for " escaped " created: copy it from "
-write "<b>Invite an organiser</b> below and send it to them.</p>"
+if invite_team = 0
+   write "<b>Invite an organiser</b>"
+else
+   escapestring escaped current_team_name
+   write "<b>Managers of " escaped "</b>"
+endif
+write " below and send it to them.</p>"
 }
 
 # RUN ON EVERY FULL PAGE LOAD. IF THE ADDRESS CARRIED ?invite=..., ACCEPT IT
@@ -5934,6 +6276,7 @@ ifstring invite_data = ""
    return
 endif
 set invite_id = 0
+set invite_team = 0
 set now_time = unixtime
 iterate invites
    ifstring field[1] = invite_data
@@ -5941,6 +6284,9 @@ iterate invites
       set invite_comp = field[2]
       set invite_expires = field[3]
       setstring invite_name_data field[4]
+      if field_count > 5
+         set invite_team = field[5]
+      endif
    endif
 enditerate
 if invite_id = 0
@@ -5961,6 +6307,10 @@ iterate competitions
       escapestring invite_comp_name field[1]
    endif
 enditerate
+if invite_team != 0
+   execute "+check_team_invite"
+   return
+endif
 set WEBAPP_mode = COMPETITIONS
 if google_signed_in = false
    # KEEP invite_data: SIGNING IN RELOADS THIS ADDRESS AND COMES BACK HERE
@@ -5986,18 +6336,73 @@ setstring invite_message "<p class=~notice~>Welcome! You're now an organiser of 
 execute "+refresh_permissions"
 }
 
+# THE REST OF +check_invite FOR AN INVITE TO MANAGE TEAM invite_team: IT
+# OPENS ON THAT TEAM'S SQUAD
+{+check_team_invite
+setstring invite_team_name ""
+iterate teams
+   ifall field[0] = invite_team : field[1] = invite_comp
+      escapestring invite_team_name field[2]
+      setstring escaped3 field[2]
+   endif
+enditerate
+ifstring invite_team_name = ""
+   setstring invite_message "<p class=~notice~>The team that invite was for has been deleted.</p>"
+   setstring invite_data ""
+   setstring invite_name_data ""
+   return
+endif
+set WEBAPP_mode = TEAMS
+if google_signed_in = false
+   setstring invite_message "<p class=~notice~>You've been invited to manage <b>" invite_team_name "</b> in <b>" invite_comp_name "</b>. Sign in with Google (the button at the bottom right of the banner) to accept.</p>"
+   setstring invite_name_data ""
+   return
+endif
+set current_comp = invite_comp
+setstring invite_data ""
+execute "+refresh_permissions"
+set current_team = invite_team
+setstring current_team_name escaped3
+execute "+team_editable<invite_team"
+if allowed = true
+   setstring invite_message "<p class=~notice~>You can already change <b>" invite_team_name "</b>, so this invite hasn't been used. Send the link to the person it's for.</p>"
+   setstring invite_name_data ""
+   return
+endif
+set new_id = 0
+iterate managers
+   if field[0] > new_id
+      set new_id = field[0]
+   endif
+enditerate
+set new_id + 1
+append managers new_id invite_comp invite_team google_sub invite_name_data
+execute "+remove_invite<invite_id"
+setstring invite_name_data ""
+setstring invite_message "<p class=~notice~>Welcome! You now manage <b>" invite_team_name "</b> in <b>" invite_comp_name "</b>: you can add and remove its players and say who scored its goals.</p>"
+execute "+refresh_permissions"
+}
+
 {+remove_invite
 update invites
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
    if field[0] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] invite_team
    endif
 endupdate
 }
 
 {+purge_invites
 update invites
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
    if field[2] != arg[0]
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] invite_team
    endif
 endupdate
 }
@@ -6005,8 +6410,12 @@ endupdate
 {+purge_expired_invites
 set now_time = unixtime
 update invites
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
    if field[3] > now_time
-      insert field[0] field[1] field[2] field[3] field[4]
+      insert field[0] field[1] field[2] field[3] field[4] invite_team
    endif
 endupdate
 }
@@ -6016,13 +6425,22 @@ grammar confirm delete invite $integer     >confirm_delete_invite
 {+confirm_delete_invite
 set delete_id = $integer
 set target_comp = 0
+set invite_team = 0
 iterate invites
    if field[0] = delete_id
       set target_comp = field[2]
       escapestring escaped field[4]
+      set invite_team = 0
+      if field_count > 5
+         set invite_team = field[5]
+      endif
    endif
 enditerate
+# A TEAM MANAGER'S INVITE IS ANY ORGANISER'S TO CANCEL
 execute "+comp_manageable<target_comp"
+ifall allowed = false : invite_team != 0
+   execute "+comp_editable<target_comp"
+endif
 if allowed = false
    execute "+deny_manage"
    return
@@ -6040,18 +6458,39 @@ if allowed = false
    return
 endif
 set target_comp = 0
+set invite_team = 0
 iterate invites
    if field[0] = delete_id
       set target_comp = field[2]
+      set invite_team = 0
+      if field_count > 5
+         set invite_team = field[5]
+      endif
    endif
 enditerate
 execute "+comp_manageable<target_comp"
+ifall allowed = false : invite_team != 0
+   execute "+comp_editable<target_comp"
+endif
 if allowed = false
    execute "+deny_manage"
    return
 endif
 execute "+remove_invite<delete_id"
 write "<p class=~notice~>Invite cancelled.</p>"
+}
+
+# DROPS THE INVITES TO MANAGE TEAM arg[0]
+{+purge_team_invites
+update invites
+   set invite_team = 0
+   if field_count > 5
+      set invite_team = field[5]
+   endif
+   if invite_team != arg[0]
+      insert field[0] field[1] field[2] field[3] field[4] invite_team
+   endif
+endupdate
 }
 
 {+purge_organisers
