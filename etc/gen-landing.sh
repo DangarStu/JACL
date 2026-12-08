@@ -40,6 +40,7 @@ cat <<'HEAD'
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JACL Interactive Fiction</title>
+  <link rel="icon" href="/images/favicon.ico" type="image/x-icon">
   <style>
     :root { --accent: #42596d; --accent-dark: #2c3e50; --bg: #f5f1ea; --card: #fff; --muted: #6b6b6b; }
     * { box-sizing: border-box; }
